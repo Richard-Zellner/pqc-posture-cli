@@ -20,9 +20,10 @@ node src/cli.js --dir . --format sarif --out pqc-results.sarif
 node src/cli.js --dir . --format snippets
 ```
 
-## NIST PQC Migration Reference
+## NIST PQC Migration Reference & Browser Workbench
 
-See [docs/nist-pqc-checklist.md](docs/nist-pqc-checklist.md) for FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) migration milestones.
+- Try the free, browser-local PQC Readiness & CycloneDX 1.6 CBOM Workbench (zero uploads, zero cookies) at [quantuminvesting.io/pqc/](https://quantuminvesting.io/pqc/).
+- See [docs/nist-pqc-checklist.md](docs/nist-pqc-checklist.md) for FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) migration milestones.
 
 ## Tests
 
