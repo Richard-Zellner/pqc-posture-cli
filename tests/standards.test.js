@@ -283,3 +283,22 @@ test("partial inventories flag their limits and cannot pass a requested CI thres
   await main(["--dir", project, "--format", "cbom", "--out", out]);
   assert.match(JSON.parse(fs.readFileSync(out, "utf8")).metadata.properties[0].value, /sensitive/i);
 });
+
+test("a failing CI check flushes the report to a slow pipe before exiting", t => {
+  const fs = require("node:fs"), path = require("node:path");
+  const { spawnSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pqc-pipe-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, "project");
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, "app.js"), "RSA-1024");
+  // Hold output for one turn so the test does not depend on the OS pipe size.
+  const delay = path.join(dir, "delay.cjs");
+  fs.writeFileSync(delay, "process.stdout.cork(); setImmediate(() => process.stdout.uncork());");
+  const result = spawnSync(process.execPath, [
+    "--require", delay, require.resolve("../src/cli.js"), "--dir", project, "--format", "sarif", "--fail-on", "p0",
+  ], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /CI gate failed/);
+  assert.match(JSON.parse(result.stdout).runs[0].results[0].message.text, /P0/);
+});
