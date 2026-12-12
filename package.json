@@ -1,6 +1,6 @@
 {
   "name": "pqc-posture-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Standalone Post-Quantum Cryptography (PQC) repository scanner, CycloneDX CBOM validator, SARIF triage, and remediation CLI.",
   "license": "MIT",
   "bin": {

@@ -182,3 +182,58 @@ test("ignore disabled suites and comments, flag enabled legacy ciphers and expli
     assert.ok(scan.infra_signals.some(s => s.type === "hybrid-tls-listener"), file);
   }
 });
+
+test("Rosenpass references never hide WireGuard's underlying key exchange", () => {
+  const text = "[Interface]\nPostUp = rosenpass helper\n[Peer]\nAllowedIPs = 192.0.2.0/24\n[Peer]\nAllowedIPs = 198.51.100.0/24";
+  const { rows } = inventory(text, "wg0.conf");
+  assert.equal(rows.find(r => r.id === "wireguard-pq-psk").priority, "Review");
+  for (const id of ["wireguard-classical", "x25519"]) assert.equal(rows.find(r => r.id === id).priority, "P1");
+  for (const field of ["PrivateKey", "presharedkey"]) {
+    assert.throws(() => scanSnippet(text + "\n" + field + " = REMOVE_BEFORE_SCANNING # example", "wg0.conf"), /Refused/);
+  }
+});
+
+test("stateful signatures need parameter and one-time key state verification", () => {
+  const { rows, bom } = inventory("LMS_SHA256_M32_H10\nHSS/LMS\nXMSS-SHA2_10_256\nXMSSMT-SHA2_20/2_256");
+  assert.deepEqual(rows.map(r => r.id).sort(), ["hss", "lms", "xmss", "xmssmt"]);
+  assert.ok(rows.every(r => r.priority === "Review" && r.primitive === "signature" && /one-time/.test(r.remediation)));
+  assert.ok(bom.components.every(c => !c.cryptoProperties.oid && c.cryptoProperties.algorithmProperties.nistQuantumSecurityLevel == null));
+  assert.equal(inventory("The LMS enables online courses").rows.length, 0);
+  assert.deepEqual(inventory("XMSS^MT").rows.map(r => r.id), ["xmssmt"]);
+});
+
+test("protected roots, inline WireGuard keys and private file exports", async t => {
+  const fs = require("node:fs"), path = require("node:path");
+  const { scanDirectory } = require("../src/index");
+  const { main } = require("../src/cli");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pqc-safety-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const nested = path.join(dir, "credentials", "nested");
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, "sample.js"), "X25519");
+  assert.equal(scanDirectory(nested).summary.root_refused, true);
+  await assert.rejects(main(["--dir", nested]), /Refused protected scan directory/);
+  fs.writeFileSync(path.join(dir, "wg0.conf"), "[Interface]\nPrivateKey = REMOVE_BEFORE_SCANNING\n[Peer]\n");
+  fs.writeFileSync(path.join(dir, "app.js"), "ML-KEM-768");
+  const result = scanDirectory(dir);
+  assert.equal(result.summary.scanned_files, 1);
+  assert.equal(result.summary.skipped_sensitive_files, 1);
+  assert.deepEqual(result.skipped_secret_paths, ["credentials"]);
+  assert.doesNotMatch(JSON.stringify(result), /REMOVE_BEFORE_SCANNING/);
+  const out = path.join(dir, "report.cdx");
+  const run = target => main(["--dir", dir, "--format", "cbom", "--out", target]);
+  fs.writeFileSync(out, "prior report");
+  await run(out);
+  assert.equal(JSON.parse(fs.readFileSync(out, "utf8")).components[0].name, "ML-KEM-768");
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(out).mode & 0o077, 0);
+    const alias = path.join(dir, "linked");
+    fs.symlinkSync(nested, alias, "dir");
+    assert.equal(scanDirectory(alias).summary.root_refused, true);
+    await assert.rejects(run(path.join(alias, "new", "report.json")), /Refused protected/);
+    assert.equal(fs.existsSync(path.join(nested, "new")), false);
+    const link = path.join(dir, "linked.cdx");
+    fs.symlinkSync(out, link);
+    await assert.rejects(run(link), /Refused non-regular/);
+  }
+});

@@ -12,8 +12,22 @@ function writeOutput(out, serialized) {
     if (isSecretPath(out) || isSecretPath(resolvedOut)) {
       throw new Error(`Refused secret-shaped --out path "${path.basename(out)}".`);
     }
-    fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
-    fs.writeFileSync(resolvedOut, serialized, { mode: 0o644 });
+    const parent = path.dirname(resolvedOut);
+    let existing = parent;
+    while (!fs.existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+    if (isSecretPath(fs.realpathSync(existing))) throw new Error("Refused protected report directory.");
+    const prior = fs.lstatSync(resolvedOut, { throwIfNoEntry: false });
+    if (prior && !prior.isFile()) throw new Error("Refused non-regular report destination.");
+    fs.mkdirSync(parent, { recursive: true });
+    // Replace the report atomically with a private file, even on a repeat export.
+    const temp = fs.mkdtempSync(path.join(parent, ".pqc-"));
+    try {
+      const report = path.join(temp, "report");
+      fs.writeFileSync(report, serialized, { mode: 0o600, flag: "wx" });
+      fs.renameSync(report, resolvedOut);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   } else {
     process.stdout.write(serialized);
   }
@@ -97,7 +111,7 @@ function toSarif(scan, triage) {
       tool: {
         driver: {
           name: "pqc-posture-cli",
-          version: "0.1.0",
+          version: require("../package.json").version,
           informationUri: "https://github.com/Richard-Zellner/pqc-posture-cli",
           rules,
         },
@@ -138,6 +152,10 @@ async function main(argv = process.argv.slice(2)) {
   const failOn = get("--fail-on") || undefined;
 
   const scan = scanDirectory(dir, ...(at ? [{ at }] : []));
+  if (scan.summary.root_refused) throw new Error("Refused protected scan directory. Choose a sanitized project folder.");
+  if (scan.summary.skipped_sensitive_files) {
+    console.warn(`Skipped ${scan.summary.skipped_sensitive_files} file(s) with sensitive content. Remove key material from a sanitized copy to include them.`);
+  }
   const runtime = withRuntime ? probeLocalCrypto() : null;
   const tlsChecks = tlsHost ? [await probeTlsEndpoint(tlsHost)] : [];
   const cbom = toCycloneDxCbom(scan, runtime, tlsChecks);

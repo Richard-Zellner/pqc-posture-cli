@@ -12,13 +12,15 @@ We built this zero-dependency Node.js CLI to find cryptographic references in so
 
 ## Quick Start
 
-Run from the repository with Node.js 20 or later. Replace `.` with a sanitized project directory. Keep reports outside the input tree and review relative paths before sharing. File filters cannot detect every sensitive value.
+Run from the repository with Node.js 20 or later. Replace `.` or `./project` with a sanitized project directory. Keep reports outside the input tree and review relative paths before sharing. File filters cannot detect every sensitive value.
+
+Remove private and preshared key lines before scanning. We skip files with recognized key assignments. Check `skipped_secret_paths` for paths skipped before reading and `skipped_sensitive_files` for files excluded after detecting sensitive content. Protected scan roots are refused. We write reports as owner-only files on Unix. Review an existing file before replacing it with `--out`.
 
 ```bash
 node src/cli.js --dir . --format summary
 node src/cli.js --dir . --format cbom
 node src/cli.js --dir . --format triage
-node src/cli.js --dir . --format sarif --out ../pqc-results.sarif
+node src/cli.js --dir ./project --format sarif --out pqc-results.sarif
 node src/cli.js --dir . --format snippets
 ```
 

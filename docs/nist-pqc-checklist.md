@@ -14,6 +14,12 @@ We use this checklist to turn inventory findings into migration tests. A clean s
 2. Match exact parameter sets against the [NIST object identifier register](https://csrc.nist.gov/projects/computer-security-objects-register/algorithm-registration). For example, SLH-DSA-SHA2-192s uses `2.16.840.1.101.3.4.3.22`. The suffix `.24` identifies SHA2-256s. A TLS group name can identify a KEM component. The KEM OID describes that component alone.
 3. Track [HQC selection](https://csrc.nist.gov/projects/post-quantum-cryptography/post-quantum-cryptography-standardization/selected-algorithms) separately. The CLI records a design target for explicit HQC variants and leaves their standardized category and OID unset.
 
+## Check what static evidence leaves open
+
+- **WireGuard** mixes an optional preshared key into its existing exchange. We retain the Curve25519 finding even when a file mentions Rosenpass. Confirm key distribution and rotation for each peer from non-sensitive operational records. Handshake times show activity only. Keep keys and peer identifiers out of logs and tickets. See the [WireGuard protocol](https://www.wireguard.com/protocol/).
+- **Stateful signing** requires special controls. We flag LMS, HSS, XMSS and XMSSMT references for review under [NIST SP 800-208](https://csrc.nist.gov/pubs/sp/800/208/final). Confirm the exact profile and how the signer prevents one-time key reuse after failover or recovery.
+- **Security categories** describe parameter sets. For ML-DSA-44, the nominal category of 2 drops to 1 when the approved random bit generator provides less than 192 bits of security. See [NIST IR 8547, table 3](https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf#page=23).
+
 ## Plan the work
 
 - **P0**. Investigate weak keys, deprecated digests and old TLS versions now. Verify the actual use before changing production.

@@ -4,7 +4,7 @@
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto"), tls = require("node:tls");
 const { spawnSync } = require("node:child_process");
 
-const SECRET_DIR_RX = /^(?:\.git|\.ssh|\.gnupg|node_modules|\.terraform|secrets?|credentials?|\.aws|\.config|private[-_]?keys?)$/i;
+const SECRET_DIR_RX = /^(?:\.git|\.ssh|\.gnupg|node_modules|\.env.*|\.terraform|secrets?|credentials?|\.aws|\.config|private[-_]?keys?)$/i;
 const SECRET_FILE_RX = /(?:^|\/)(?:\.env.*|\.envrc|terraform\.tfstate.*|.*\.tfvars(?:\.json)?|auth\.json|rclone\.conf|hosts\.yml|authorized_keys.*|id_(?:rsa|ecdsa|ed25519|dsa).*|.*\.(?:pem|key|skey|p12|pfx|kdbx|age|jks|keystore|p8|pkcs8)|.*(?:secret|credential|token|password|mnemonic|wallet|private[-_]?key).*)$/i;
 const TEXT_EXT_RX = /\.(?:c?js|mjs|ts|tsx|py|go|rs|sh|conf|cfg|yaml|yml|toml|json|tf|hcl)$/i;
 const SPECIAL_NAMES = new Set([
@@ -45,6 +45,7 @@ function reviewRule(id, name, primitive, standard, rx, remediation, targetLevel)
   };
 }
 
+const VERIFY_STATE = "Verify the exact parameter set and how the signer prevents reuse of one-time signing keys after restarts, recovery and failover.";
 const VERIFY_SET = "Identify the implementation and parameter set before assigning an OID or security category.";
 const VERIFY_DRAFT = "Check the implementation version. Migrate pre-standard formats and keys to the final standard with interoperability tests.";
 const HQC_NOTE = "NIST selected HQC for standardization. Treat the category as a design target and use standardized ML-KEM for deployment.";
@@ -66,6 +67,15 @@ const CATALOG = [
   reviewRule("ml-kem", "ML-KEM", "kem", "NIST FIPS 203", /\b(?:ML-?KEM|crypto\/mlkem)\b(?!-\d)/i, VERIFY_SET),
   reviewRule("ml-dsa", "ML-DSA", "signature", "NIST FIPS 204", /\bML-?DSA\b(?!-\d)/i, VERIFY_SET),
   reviewRule("slh-dsa", "SLH-DSA", "signature", "NIST FIPS 205", /\bSLH-DSA\b(?!-(?:SHA2|SHAKE)-)/i, VERIFY_SET),
+  // SP 800-208. Bare LMS or HSS in prose can refer to unrelated systems.
+  reviewRule("lms", "LMS", "signature", "NIST SP 800-208",
+    /\bLMS(?:_(?:SHA256|SHAKE)[A-Z0-9_]*|\b(?=[ \t]+(?:signature|HSS|XMSS)\b))|\bHSS[-/]LMS\b|^\s*LMS\s*$/i, VERIFY_STATE),
+  reviewRule("hss", "HSS", "signature", "NIST SP 800-208",
+    /\bHSS(?:[-/]LMS\b|\b(?=[ \t]+(?:signature|LMS|XMSS)\b))|\bLMS[-/]HSS\b|^\s*HSS\s*$/i, VERIFY_STATE),
+  reviewRule("xmss", "XMSS", "signature", "NIST SP 800-208",
+    /\bXMSS(?!\^MT)(?:\b|_SHA)/i, VERIFY_STATE),
+  reviewRule("xmssmt", "XMSSMT", "signature", "NIST SP 800-208",
+    /\bXMSS\^?MT(?:\b|_SHA)/i, VERIFY_STATE),
   reviewRule("kyber", "Kyber", "kem", "Pre-standard Kyber", /\b(?:Kyber(?:-?(?:512|768|1024))?|X25519Kyber768Draft00)\b/i, VERIFY_DRAFT),
   reviewRule("dilithium", "Dilithium", "signature", "Pre-standard Dilithium", /\bDilithium(?:-?[235])?\b/i, VERIFY_DRAFT),
   reviewRule("sphincs-plus", "SPHINCS+", "signature", "SPHINCS+ submission", /\bSPHINCS(?:\+|plus\b)/i, VERIFY_DRAFT),
@@ -498,8 +508,7 @@ function isSecretPath(relPath) {
   if (typeof relPath !== "string" || !relPath.trim()) return true;
   const norm = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
   const parts = norm.split("/").filter(Boolean);
-  if (parts.some(part => part === ".." || SECRET_DIR_RX.test(part))) return true;
-  return SECRET_FILE_RX.test(norm);
+  return parts.some(part => part === ".." || SECRET_DIR_RX.test(part) || SECRET_FILE_RX.test(part));
 }
 
 function sanitizeLocation(loc) {
@@ -807,19 +816,17 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
       if (/\b(?:rosenpass|pq[-_]?psk|post[-_]?quantum)\b/i.test(raw)) { hasPqPsk = true; pqLine = i + 1; }
       if (/^\s*MTU\s*=/i.test(raw)) mtuLine = i + 1;
     }
-    if (hasPqPsk) {
-      emit("wireguard-pq-psk", pqLine, "wireguard-pq-psk");
-    } else {
-      emit("wireguard-classical", ifaceLine, "wireguard-interface");
-      emit("x25519", ifaceLine, "wireguard-noise-ikpsk2");
-    }
+    // A PSK supplements the built-in exchange. A hook cannot attest to every peer.
+    if (hasPqPsk) emit("wireguard-pq-psk", pqLine, "wireguard-pq-psk");
+    emit("wireguard-classical", ifaceLine, "wireguard-interface");
+    emit("x25519", ifaceLine, "wireguard-noise-ikpsk2");
     emit("chacha20-poly1305", ifaceLine, "wireguard-aead");
     if (addSignal) {
       addSignal({
         type: "udp-wireguard",
         file: relPath,
         line: mtuLine || ifaceLine,
-        detail: hasPqPsk ? "WireGuard PQ-PSK reference, verify per peer" : "WireGuard UDP tunnel uses Curve25519, verify per-peer PSK rotation",
+        detail: hasPqPsk ? "WireGuard still uses Curve25519. Confirm preshared key protection and rotation for each peer." : "WireGuard UDP tunnel uses Curve25519, verify per-peer PSK rotation",
       });
     }
     return true; // Do not run raw scanText over WireGuard files (prevents reading/echoing key lines)
@@ -1059,11 +1066,11 @@ function scanText(content, sourceLabel = "snippet") {
   return [...hits.values()];
 }
 
-const INLINE_SECRET_RX = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bsk-(?:live|test|proj)?[A-Za-z0-9_-]{20,}|\bghp_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b/;
+const INLINE_SECRET_RX = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bsk-(?:live|test|proj)?[A-Za-z0-9_-]{20,}|\bghp_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b|^[ \t]*(?:PrivateKey|PresharedKey)[ \t]*=[ \t]*[^#;\s]/im;
 
 function scanSnippet(content, sourceLabel = "snippet", options = {}) {
   const text = String(content || "");
-  if (options.refusePrivateKeyMaterial !== false && INLINE_SECRET_RX.test(text)) {
+  if (INLINE_SECRET_RX.test(text)) {
     throw new Error("Refused: private-key or secret token material detected in snippet; supply public configuration directives only.");
   }
   const safeLabel = sanitizeLocation(sourceLabel);
@@ -1112,10 +1119,11 @@ function scanSnippet(content, sourceLabel = "snippet", options = {}) {
   };
 }
 
-function buildSummary(scannedFiles, skippedCount, assets) {
+function buildSummary(scannedFiles, skippedCount, assets, skippedContent = 0) {
   return {
     scanned_files: scannedFiles,
     skipped_secret_paths: skippedCount,
+    skipped_sensitive_files: skippedContent,
     total_algorithms: assets.length,
     quantum_vulnerable: assets.filter(a => a.quantumSafe === false).length,
     needs_verification: assets.filter(a => a.quantumSafe == null).length,
@@ -1132,6 +1140,7 @@ function scanDirectory(rootDir, options = {}) {
   const skippedSecrets = [];
   const infraSignals = [];
   let scannedFiles = 0;
+  let skippedContent = 0;
   const findings = new Map();
   const mergeHit = (rule, loc) => {
     if (!findings.has(rule.id)) {
@@ -1151,13 +1160,15 @@ function scanDirectory(rootDir, options = {}) {
     if (infraSignals.length < 100) infraSignals.push(sig);
   };
 
-  if (SECRET_DIR_RX.test(path.basename(root))) {
+  // Check every directory component, including the resolved target of a project link.
+  const protectedRoot = dir => dir.split(path.sep).some(part => SECRET_DIR_RX.test(part));
+  if (protectedRoot(root) || protectedRoot(fs.realpathSync(root))) {
     skippedSecrets.push(path.basename(root));
     return {
       schema: "pqc-posture.scan.v1",
       scanned_at: options.at || new Date().toISOString(),
       target: path.basename(root),
-      summary: buildSummary(0, skippedSecrets.length, []),
+      summary: { ...buildSummary(0, skippedSecrets.length, []), root_refused: true },
       skipped_secret_paths: skippedSecrets,
       infra_signals: infraSignals,
       assets: [],
@@ -1188,8 +1199,9 @@ function scanDirectory(rootDir, options = {}) {
       const stat = fs.statSync(full);
       const sizeCap = LOCKFILE_NAMES.has(ent.name) ? 10 * 1024 * 1024 : 1024 * 1024;
       if (stat.size > sizeCap) continue;
-      scannedFiles++;
       const text = fs.readFileSync(full, "utf8");
+      if (INLINE_SECRET_RX.test(text)) { skippedContent++; continue; }
+      scannedFiles++;
       const isLockfile = parseLockfile(text, rel, mergeHit, addSignal);
       const skipRaw = isLockfile || parseInfraConfig(text, rel, mergeHit, addSignal);
       if (!skipRaw) {
@@ -1204,7 +1216,7 @@ function scanDirectory(rootDir, options = {}) {
   walk(root);
 
   const assets = [...findings.values()].map(describeAsset).sort((a, b) => Number(a.quantumSafe) - Number(b.quantumSafe) || a.id.localeCompare(b.id));
-  const summary = buildSummary(scannedFiles, skippedSecrets.length, assets);
+  const summary = buildSummary(scannedFiles, skippedSecrets.length, assets, skippedContent);
   return {
     schema: "pqc-posture.scan.v1",
     scanned_at: options.at || new Date().toISOString(),
