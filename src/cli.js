@@ -117,6 +117,7 @@ function toSarif(scan, triage) {
         },
       },
       results,
+      properties: { scan_summary: scan.summary },
     }],
   };
 }
@@ -136,6 +137,7 @@ function checkFailOnThreshold(failOn, triage) {
   if (norm === "p1" && (p0 > 0 || p1 > 0)) throw new Error(`CI gate failed (--fail-on p1): ${p0} P0 broken and ${p1} P1 HNDL surface(s) detected`);
   if (norm === "p2" && (p0 > 0 || p1 > 0 || p2 > 0)) throw new Error(`CI gate failed (--fail-on p2): ${p0 + p1 + p2} Shor-vulnerable/broken surface(s) detected`);
   if (norm === "breakage" && brk > 0) throw new Error(`CI gate failed (--fail-on breakage): ${brk} protocol/size breakage risk(s) detected`);
+  if (triage.scan_summary?.incomplete) throw new Error(`CI gate failed (--fail-on ${norm}): incomplete scan`);
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -153,9 +155,7 @@ async function main(argv = process.argv.slice(2)) {
 
   const scan = scanDirectory(dir, ...(at ? [{ at }] : []));
   if (scan.summary.root_refused) throw new Error("Refused protected scan directory. Choose a sanitized project folder.");
-  if (scan.summary.skipped_sensitive_files) {
-    console.warn(`Skipped ${scan.summary.skipped_sensitive_files} file(s) with sensitive content. Remove key material from a sanitized copy to include them.`);
-  }
+  if (scan.summary.incomplete) console.warn(scan.summary.coverage_warning);
   const runtime = withRuntime ? probeLocalCrypto() : null;
   const tlsChecks = tlsHost ? [await probeTlsEndpoint(tlsHost)] : [];
   const cbom = toCycloneDxCbom(scan, runtime, tlsChecks);
@@ -177,7 +177,7 @@ async function main(argv = process.argv.slice(2)) {
       const check = validateRemediationSnippet(s);
       if (!check.valid) throw new Error(`Invalid remediation snippet "${s.id}": ${check.errors.join("; ")}`);
     }
-    serialized = JSON.stringify({ schema: "pqc-posture.snippets.v1", target: scan.target, count: snippets.length, snippets }, null, 2) + "\n";
+    serialized = JSON.stringify({ schema: "pqc-posture.snippets.v1", target: scan.target, scan_summary: scan.summary, count: snippets.length, snippets }, null, 2) + "\n";
   } else if (format === "summary") {
     const payload = { scan, runtime, tls: tlsChecks, cbom_components: cbom.components.length };
     serialized = JSON.stringify(payload, null, 2) + "\n";

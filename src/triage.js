@@ -329,6 +329,7 @@ function triageScan(scanResult, options = {}) {
     generated_at: scanResult.scanned_at || new Date().toISOString(),
     regime,
     scope: scopeNote(regime),
+    scan_summary: { ...scanResult.summary },
     mosca,
     counts: {
       total_surfaces: matrix.length,

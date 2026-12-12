@@ -1120,8 +1120,17 @@ function scanSnippet(content, sourceLabel = "snippet", options = {}) {
   };
 }
 
-function buildSummary(scannedFiles, skippedCount, assets, skippedContent = 0) {
+function buildSummary(scannedFiles, skippedCount, assets, skippedContent = 0, skippedLarge = 0, limitReached = false) {
+  const gaps = [];
+  if (!scannedFiles) gaps.push("No eligible files were scanned");
+  if (limitReached) gaps.push("The file limit was reached");
+  if (skippedLarge) gaps.push(`Files over the size limit (${skippedLarge})`);
+  if (skippedContent) gaps.push(`Files excluded for sensitive content (${skippedContent})`);
   return {
+    incomplete: gaps.length > 0,
+    coverage_warning: gaps.length ? `Incomplete scan. ${gaps.join(". ")}. Check the input and scan smaller, sanitized subsets.` : null,
+    skipped_large_files: skippedLarge,
+    file_limit_reached: limitReached,
     scanned_files: scannedFiles,
     skipped_secret_paths: skippedCount,
     skipped_sensitive_files: skippedContent,
@@ -1142,6 +1151,8 @@ function scanDirectory(rootDir, options = {}) {
   const infraSignals = [];
   let scannedFiles = 0;
   let skippedContent = 0;
+  let skippedLarge = 0;
+  let limitReached = false;
   const findings = new Map();
   const mergeHit = (rule, loc) => {
     if (!findings.has(rule.id)) {
@@ -1177,9 +1188,8 @@ function scanDirectory(rootDir, options = {}) {
   }
 
   function walk(dir) {
-    if (scannedFiles >= maxFiles) return;
     for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (scannedFiles >= maxFiles) break;
+      if (limitReached) break;
       const full = path.join(dir, ent.name);
       const rel = path.relative(root, full).split(path.sep).join("/");
       if (ent.isSymbolicLink()) continue;
@@ -1197,9 +1207,11 @@ function scanDirectory(rootDir, options = {}) {
       }
       if (!ent.isFile()) continue;
       if (!TEXT_EXT_RX.test(ent.name) && !SPECIAL_NAMES.has(ent.name)) continue;
+      // A directory with exactly maxFiles eligible files still has full coverage.
+      if (scannedFiles >= maxFiles) { limitReached = true; break; }
       const stat = fs.statSync(full);
       const sizeCap = LOCKFILE_NAMES.has(ent.name) ? 10 * 1024 * 1024 : 1024 * 1024;
-      if (stat.size > sizeCap) continue;
+      if (stat.size > sizeCap) { skippedLarge++; continue; }
       const text = fs.readFileSync(full, "utf8");
       if (INLINE_SECRET_RX.test(text)) { skippedContent++; continue; }
       scannedFiles++;
@@ -1217,7 +1229,7 @@ function scanDirectory(rootDir, options = {}) {
   walk(root);
 
   const assets = [...findings.values()].map(describeAsset).sort((a, b) => Number(a.quantumSafe) - Number(b.quantumSafe) || a.id.localeCompare(b.id));
-  const summary = buildSummary(scannedFiles, skippedSecrets.length, assets, skippedContent);
+  const summary = buildSummary(scannedFiles, skippedSecrets.length, assets, skippedContent, skippedLarge, limitReached);
   return {
     schema: "pqc-posture.scan.v1",
     scanned_at: options.at || new Date().toISOString(),
@@ -1315,6 +1327,11 @@ async function probeTlsEndpoint(hostname, port = 443, timeoutMs = 8000) {
 
 function toCycloneDxCbom(scanResult, runtime = null, tlsChecks = []) {
   const timestamp = scanResult.scanned_at || new Date().toISOString();
+  const properties = Object.entries(runtime || {}).filter(([, v]) => v !== null)
+    .map(([k, v]) => ({ name: `host:${k}`, value: String(v) }));
+  if (scanResult.summary?.incomplete) {
+    properties.push({ name: "pqc:coverage:warning", value: scanResult.summary.coverage_warning });
+  }
   const safeTarget = sanitizeLocation(String(scanResult.target || "target")) || "target";
   const components = scanResult.assets.map(asset => {
     const cdxPrimitive = CDX_PRIMITIVE_MAP[asset.primitive] || asset.primitive || "other";
@@ -1385,7 +1402,7 @@ function toCycloneDxCbom(scanResult, runtime = null, tlsChecks = []) {
       timestamp,
       tools: { components: [{ type: "application", ...TOOL }] },
       component: { type: "application", name: safeTarget },
-      ...(runtime ? { properties: Object.entries(runtime).filter(([, v]) => v !== null).map(([k, v]) => ({ name: `host:${k}`, value: String(v) })) } : {}),
+      ...(properties.length ? { properties } : {}),
     },
     components,
   };

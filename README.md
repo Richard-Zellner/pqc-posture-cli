@@ -16,6 +16,12 @@ Run from the repository with Node.js 20 or later. Replace `.` or `./project` wit
 
 Remove private and preshared key lines before scanning. We skip files with recognized key assignments. Check `skipped_secret_paths` for paths skipped before reading and `skipped_sensitive_files` for files excluded after detecting sensitive content. Protected scan roots are refused. We write reports as owner-only files on Unix. Review an existing file before replacing it with `--out`.
 
+### Check scan coverage
+
+We scan up to 800 supported files per directory tree, with a 1 MiB limit per file and 10 MiB for selected lockfiles and dependency manifests. The default scope excludes symlinks, protected paths, tests and selected content directories. Review that scope before relying on a result.
+
+If no eligible files were scanned, a limit prevented scanning or we skipped files with sensitive content, we flag the scan as incomplete. We still save the report. A requested `--fail-on` check then exits with an error even when the scanned files had no matching issues. Use smaller, sanitized inputs and rerun the check.
+
 ```bash
 node src/cli.js --dir . --format summary
 node src/cli.js --dir . --format cbom

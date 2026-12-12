@@ -246,3 +246,40 @@ test("protected roots, inline WireGuard keys and private file exports", async t 
     await assert.rejects(run(link), /Refused non-regular/);
   }
 });
+
+test("partial inventories flag their limits and cannot pass a requested CI threshold", async t => {
+  const fs = require("node:fs"), path = require("node:path");
+  const { scanDirectory } = require("../src/index");
+  const { main } = require("../src/cli");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pqc-coverage-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, "project");
+  fs.mkdirSync(project);
+  const scan = () => scanDirectory(project, { maxFiles: 1 });
+  assert.equal(scan().summary.incomplete, true);
+  fs.writeFileSync(path.join(project, "a.js"), "ML-KEM-768");
+  fs.writeFileSync(path.join(project, "notes.txt"), "excluded by design");
+  assert.equal(scan().summary.incomplete, false);
+  const next = path.join(project, "z.js");
+  fs.writeFileSync(next, "RSA-1024");
+  const limited = scan();
+  assert.equal(limited.summary.file_limit_reached, true);
+  assert.match(limited.summary.coverage_warning, /file limit/i);
+  assert.equal(triageScan(limited).scan_summary.incomplete, true);
+  assert.equal(scanDirectory(project).summary.deprecated_broken, 1);
+  fs.writeFileSync(next, "RSA-1024\n" + " ".repeat(1024 * 1024));
+  const large = scanDirectory(project);
+  assert.equal(large.summary.skipped_large_files, 1);
+  const cbom = toCycloneDxCbom(large);
+  assertValidCbom(cbom);
+  assert.ok(cbom.metadata.properties.some(p => p.name === "pqc:coverage:warning" && /size/i.test(p.value)));
+  const out = path.join(dir, "report.sarif");
+  await assert.rejects(main(["--dir", project, "--format", "sarif", "--out", out, "--fail-on", "p0"]), /incomplete scan/i);
+  assert.equal(JSON.parse(fs.readFileSync(out, "utf8")).runs[0].properties.scan_summary.incomplete, true);
+  fs.writeFileSync(next, "PresharedKey = REMOVE_BEFORE_SCANNING");
+  const sensitive = scanDirectory(project);
+  assert.equal(sensitive.summary.incomplete, true);
+  assert.doesNotMatch(JSON.stringify(sensitive), /REMOVE_BEFORE_SCANNING/);
+  await main(["--dir", project, "--format", "cbom", "--out", out]);
+  assert.match(JSON.parse(fs.readFileSync(out, "utf8")).metadata.properties[0].value, /sensitive/i);
+});
