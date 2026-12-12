@@ -21,7 +21,63 @@ const CDX_PRIMITIVE_MAP = {
   "public-key": "pke",
 };
 
+// CSOR sigAlgs 20..31 are twelve distinct FIPS 205 parameter sets.
+function slhDsaRules() {
+  return ["SHA2", "SHAKE"].flatMap((hash, h) =>
+    ["128s", "128f", "192s", "192f", "256s", "256f"].map((set, i) => {
+      const name = "SLH-DSA-" + hash + "-" + set;
+      return {
+        id: name.toLowerCase(), name, primitive: "signature", standard: "NIST FIPS 205",
+        oid: "2.16.840.1.101.3.4.3." + (20 + 6 * h + i), nistLevel: [1, 1, 3, 3, 5, 5][i],
+        quantumSafe: true, hndl: "not-applicable-signature", eo14412: "not-assessed",
+        rx: new RegExp("\\b" + name + "\\b", "i"),
+        remediation: "Verify signing support and the signature size for this exact parameter set.",
+      };
+    }));
+}
+
+// An import, submission name or family cannot identify a standardized implementation.
+function reviewRule(id, name, primitive, standard, rx, remediation, targetLevel) {
+  return {
+    id, name, primitive, standard, rx, remediation, targetLevel, quantumSafe: null,
+    hndl: primitive === "signature" ? "not-applicable-signature" : "unverified",
+    eo14412: "not-assessed",
+  };
+}
+
+const VERIFY_SET = "Identify the implementation and parameter set before assigning an OID or security category.";
+const VERIFY_DRAFT = "Check the implementation version. Migrate pre-standard formats and keys to the final standard with interoperability tests.";
+const HQC_NOTE = "NIST selected HQC for standardization. Treat the category as a design target and use standardized ML-KEM for deployment.";
+
 const CATALOG = [
+  ...slhDsaRules(),
+  {
+    id: "eddsa", name: "EdDSA", primitive: "signature", nistLevel: 0,
+    quantumSafe: false, standard: "RFC 8032", hndl: "not-applicable-signature", eo14412: "not-assessed",
+    rx: /\bEdDSA\b/i,
+    remediation: "Confirm the signing curve and verifier support. EdDSA alone does not identify Ed25519 or Ed448.",
+  },
+  {
+    id: "legacy-cipher", name: "Deprecated TLS cipher", primitive: "other", nistLevel: 0,
+    quantumSafe: false, standard: "Deprecated TLS cipher suite", hndl: "broken-classically", eo14412: "not-assessed",
+    rx: /\bssl_ciphers\s+[^;\n]*(?:MD5|RC4|3DES|DES-CBC)/i,
+    remediation: "Check the effective suite list. Retire weak TLS cipher suites and test TLS 1.3 support.",
+  },
+  reviewRule("ml-kem", "ML-KEM", "kem", "NIST FIPS 203", /\b(?:ML-?KEM|crypto\/mlkem)\b(?!-\d)/i, VERIFY_SET),
+  reviewRule("ml-dsa", "ML-DSA", "signature", "NIST FIPS 204", /\bML-?DSA\b(?!-\d)/i, VERIFY_SET),
+  reviewRule("slh-dsa", "SLH-DSA", "signature", "NIST FIPS 205", /\bSLH-DSA\b(?!-(?:SHA2|SHAKE)-)/i, VERIFY_SET),
+  reviewRule("kyber", "Kyber", "kem", "Pre-standard Kyber", /\b(?:Kyber(?:-?(?:512|768|1024))?|X25519Kyber768Draft00)\b/i, VERIFY_DRAFT),
+  reviewRule("dilithium", "Dilithium", "signature", "Pre-standard Dilithium", /\bDilithium(?:-?[235])?\b/i, VERIFY_DRAFT),
+  reviewRule("sphincs-plus", "SPHINCS+", "signature", "SPHINCS+ submission", /\bSPHINCS(?:\+|plus\b)/i, VERIFY_DRAFT),
+  reviewRule("hqc", "HQC", "kem", "Selected by NIST", /\bHQC\b(?!-\d)/i, HQC_NOTE),
+  ...[128, 192, 256].map((bits, i) => reviewRule("hqc-" + bits, "HQC-" + bits, "kem", "Selected by NIST",
+    new RegExp("\\bHQC-" + bits + "\\b", "i"), HQC_NOTE, [1, 3, 5][i])),
+  {
+    id: "rsa-weak", name: "RSA below 2048 bits", primitive: "other", nistLevel: 0,
+    quantumSafe: false, standard: "NIST SP 800-131A", hndl: "broken-classically", eo14412: "not-assessed",
+    rx: /\b(?:RSA[-_ ]|generateKeyPair(?:Sync)?\(\s*["']rsa["']\s*,\s*\{[^}]*\bmodulusLength\s*:\s*)(?:512|768|1024|1536)\b/i,
+    remediation: "Retire weak RSA keys and check whether they were used for signing or key transport.",
+  },
   {
     id: "ml-kem-512",
     name: "ML-KEM-512",
@@ -30,10 +86,10 @@ const CATALOG = [
     nistLevel: 1,
     quantumSafe: true,
     standard: "NIST FIPS 203",
-    hndl: "protected",
-    eo14412: "compliant-2030",
-    rx: /\b(?:ML-KEM-512|MLKEM512|X25519MLKEM512|SecP256r1MLKEM512|Kyber512)\b/i,
-    remediation: "NIST Level 1 FIPS 203 KEM; pair in hybrid mode and consider ML-KEM-768 (X25519MLKEM768) where NIST Level 3 / CNSA alignment is required.",
+    hndl: "unverified",
+    eo14412: "not-assessed",
+    rx: /\b(?:ML-KEM-512|MLKEM512)\b/i,
+    remediation: "Verify the required security category and protocol profile. X25519MLKEM768 uses ML-KEM-768.",
   },
   {
     id: "ml-kem-768",
@@ -43,10 +99,10 @@ const CATALOG = [
     nistLevel: 3,
     quantumSafe: true,
     standard: "NIST FIPS 203",
-    hndl: "protected",
-    eo14412: "compliant-2030",
-    rx: /\b(?:ML-KEM-768|MLKEM768|X25519MLKEM768|SecP256r1MLKEM768|mlkem768x25519-sha256|crypto\/mlkem|Kyber768|X25519Kyber768Draft00)\b/i,
-    remediation: "Maintain hybrid key establishment (X25519MLKEM768 / mlkem768x25519-sha256) and monitor interoperability.",
+    hndl: "unverified",
+    eo14412: "not-assessed",
+    rx: /\b(?:ML-KEM-768|MLKEM768|X25519MLKEM768|SecP256r1MLKEM768|mlkem768x25519-sha256)\b/i,
+    remediation: "Check negotiated hybrid groups separately on each transport hop, including fallback connections.",
   },
   {
     id: "ml-kem-1024",
@@ -56,46 +112,32 @@ const CATALOG = [
     nistLevel: 5,
     quantumSafe: true,
     standard: "NIST FIPS 203",
-    hndl: "protected",
-    eo14412: "compliant-2030",
-    rx: /\b(?:ML-KEM-1024|MLKEM1024|SecP384r1MLKEM1024|X25519MLKEM1024|Kyber1024)\b/i,
-    remediation: "NIST Level 5 FIPS 203 KEM (CNSA 2.0 strength); keep hybrid pairing (SecP384r1MLKEM1024 = 1,665 B key share, 1,568 B ML-KEM-1024 pk) and verify MTU budgets.",
+    hndl: "unverified",
+    eo14412: "not-assessed",
+    rx: /\b(?:ML-KEM-1024|MLKEM1024|SecP384r1MLKEM1024)\b/i,
+    remediation: "Check interoperability and the 1,665-byte SecP384r1MLKEM1024 client share for TLS 1.3.",
   },
   {
     id: "sntrup761-hybrid",
     name: "sntrup761x25519-sha512",
     primitive: "kem",
-    nistLevel: 3,
     quantumSafe: true,
     standard: "OpenSSH Hybrid NTRU Prime + X25519",
-    hndl: "protected",
-    eo14412: "transition-to-mlkem768-by-2030",
+    hndl: "unverified",
+    eo14412: "not-assessed",
     rx: /\bsntrup761x25519-sha512(?:@openssh\.com)?\b/i,
-    remediation: "Protects SSH sessions against harvest-now-decrypt-later today; add mlkem768x25519-sha256 (OpenSSH 9.9+) for NIST FIPS 203 alignment.",
-  },
-  {
-    id: "hqc",
-    name: "HQC (Code-Based Backup KEM)",
-    primitive: "kem",
-    nistLevel: 3,
-    quantumSafe: true,
-    standard: "NIST HQC (2025 Code-Based Backup KEM)",
-    hndl: "protected",
-    eo14412: "backup-kem-draft-2027",
-    rx: /\b(?:HQC(?:-(?:128|192|256))?|pqcrypto-hqc)\b/i,
-    remediation: "Code-based backup KEM selected by NIST in March 2025 (final standard expected 2027); use FIPS 203 hybrid X25519MLKEM768 for production transport today and retain HQC for algorithm diversity.",
+    remediation: "Verify the negotiated SSH key exchange. OpenSSH 9.9 added mlkem768x25519-sha256 and 10.0 made it the default.",
   },
   {
     id: "wireguard-pq-psk",
     name: "WireGuard + PQ-PSK (Rosenpass)",
     primitive: "kem",
-    nistLevel: 3,
-    quantumSafe: true,
+    quantumSafe: null,
     standard: "WireGuard Noise_IKpsk2 + Post-Quantum PSK",
-    hndl: "protected",
-    eo14412: "compliant-2030",
+    hndl: "unverified",
+    eo14412: "not-assessed",
     rx: /\b(?:rosenpass|wireguard[-_]?pq[-_]?psk)\b/i,
-    remediation: "Post-quantum preshared-key rotation protects WireGuard tunnels against HNDL without inflating in-band UDP handshake packets.",
+    remediation: "Verify the source and rotation of the preshared key for each peer without collecting keys.",
   },
   {
     id: "ml-dsa-44",
@@ -106,8 +148,8 @@ const CATALOG = [
     quantumSafe: true,
     standard: "NIST FIPS 204",
     hndl: "not-applicable-signature",
-    eo14412: "compliant-2031",
-    rx: /\b(?:ML-DSA-44|MLDSA44|Dilithium2)\b/i,
+    eo14412: "not-assessed",
+    rx: /\b(?:ML-DSA-44|MLDSA44)\b/i,
     remediation: "Verify 2,420 B signature and 1,312 B public-key sizes against HTTP header, 4 KB cookie/JWT, and UDP MTU budgets.",
   },
   {
@@ -119,8 +161,8 @@ const CATALOG = [
     quantumSafe: true,
     standard: "NIST FIPS 204",
     hndl: "not-applicable-signature",
-    eo14412: "compliant-2031",
-    rx: /\b(?:ML-DSA-65|MLDSA65|Dilithium3|ML-DSA(?![-_]?(?:44|87)))\b/i,
+    eo14412: "not-assessed",
+    rx: /\b(?:ML-DSA-65|MLDSA65)\b/i,
     remediation: "Verify 3,309 B signature and 1,952 B public-key sizes against HTTP header, 4 KB JWT cookie, and UDP MTU limits.",
   },
   {
@@ -132,35 +174,21 @@ const CATALOG = [
     quantumSafe: true,
     standard: "NIST FIPS 204",
     hndl: "not-applicable-signature",
-    eo14412: "compliant-2031",
-    rx: /\b(?:ML-DSA-87|MLDSA87|Dilithium5)\b/i,
+    eo14412: "not-assessed",
+    rx: /\b(?:ML-DSA-87|MLDSA87)\b/i,
     remediation: "NIST Level 5 signature (4,627 B sig + 2,592 B pk); keep out of HTTP cookies and verify proxy header and certificate-chain budgets.",
   },
   {
-    id: "slh-dsa",
-    name: "SLH-DSA",
-    oid: "2.16.840.1.101.3.4.3.24",
-    primitive: "signature",
-    nistLevel: 3,
-    quantumSafe: true,
-    standard: "NIST FIPS 205",
-    hndl: "not-applicable-signature",
-    eo14412: "compliant-2031",
-    rx: /\b(?:SLH-DSA(?:-(?:SHA2|SHAKE)-(?:128|192|256)[sf])?|SPHINCS\+?)\b/i,
-    remediation: "Stateless hash-based backup signature (OIDs .20-.31 across NIST Levels 1/3/5; .24 SHA2-192s Level 3) suited to firmware and root CA signing where 7.8-49.9 KB signatures fit.",
-  },
-  {
     id: "ecdh-nist",
-    name: "ECDHE (NIST P-256 / P-384)",
-    oid: "1.2.840.10045.3.1.7",
+    name: "ECDHE (NIST P-256 / P-384 / P-521)",
     primitive: "key-agreement",
     nistLevel: 0,
     quantumSafe: false,
     standard: "NIST SP 800-56A / RFC 8446 (Shor-vulnerable)",
-    hndl: "exposed-now",
-    eo14412: "migrate-by-2030-12-31",
+    hndl: "potential-exposure",
+    eo14412: "not-assessed",
     rx: /\b(?:prime256v1|secp256r1|secp384r1|secp521r1|ecdh-sha2-nistp(?:256|384|521)|ECDHE-(?:RSA|ECDSA))\b/i,
-    remediation: "Shor-vulnerable elliptic-curve Diffie-Hellman key exchange exposed to harvest-now-decrypt-later today; upgrade transport to hybrid X25519MLKEM768 or SecP256r1MLKEM768 before end-2030.",
+    remediation: "Confirm the key agreement in use and test hybrid ML-KEM support on both peers.",
   },
   {
     id: "x25519",
@@ -170,22 +198,22 @@ const CATALOG = [
     nistLevel: 0,
     quantumSafe: false,
     standard: "RFC 7748 (Shor-vulnerable)",
-    hndl: "exposed-now",
-    eo14412: "migrate-by-2030-12-31",
+    hndl: "potential-exposure",
+    eo14412: "not-assessed",
     rx: /\b(?:X25519|curve25519-sha256)\b/i,
-    remediation: "Upgrade transport key exchange to hybrid X25519MLKEM768 (OpenSSL 3.5+ / BoringSSL / AWS-LC / Go 1.24+) or mlkem768x25519-sha256 (OpenSSH 9.9+).",
+    remediation: "Check the negotiated group. Prefer X25519MLKEM768 for TLS 1.3 or mlkem768x25519-sha256 for SSH when supported.",
   },
   {
     id: "wireguard-classical",
-    name: "WireGuard Curve25519 (No PQ-PSK)",
+    name: "WireGuard Curve25519 (check PSK rotation)",
     primitive: "key-agreement",
     nistLevel: 0,
     quantumSafe: false,
     standard: "WireGuard Noise_IKpsk2 / RFC 7748 (Shor-vulnerable)",
-    hndl: "exposed-now",
-    eo14412: "migrate-by-2030-12-31",
+    hndl: "potential-exposure",
+    eo14412: "not-assessed",
     rx: /^$/i, // Emitted via deterministic WireGuard config parser
-    remediation: "Augment WireGuard peers with out-of-band post-quantum preshared keys (e.g., Rosenpass) to close HNDL exposure while preserving 1,420 B UDP MTU framing.",
+    remediation: "Evaluate out-of-band key rotation with both peers. Verify rotation through non-secret status and test path MTUs.",
   },
   {
     id: "tls-12-classical",
@@ -194,23 +222,22 @@ const CATALOG = [
     nistLevel: 0,
     quantumSafe: false,
     standard: "RFC 5246 TLS 1.2 (No Hybrid ML-KEM)",
-    hndl: "exposed-now",
-    eo14412: "migrate-by-2030-12-31",
-    rx: /(?:ssl_protocols\s+TLSv1\.2\s*;|tls_maximum_protocol_version\s*:\s*["']?TLSv1_2["']?|protocols\s+tls1\.2\s+tls1\.2\b|ssl-max-ver\s+TLSv1\.2|force-tlsv12|no-tlsv13|ELBSecurityPolicy-(?:2016-08|TLS-1-2|FS-1-2)[A-Za-z0-9-]*|security_policy\s*=\s*["']TLS_1_2["']|minimum_protocol_version\s*=\s*["']TLSv1\.2_\d+["']|min_tls_version\s*=\s*["']TLS_1_2["'])/i,
+    hndl: "potential-exposure",
+    eo14412: "not-assessed",
+    rx: /(?:ssl_protocols\s+TLSv1\.2\s*;|tls_maximum_protocol_version\s*:\s*["']?TLSv1_2["']?|protocols\s+tls1\.2\s+tls1\.2\b|ssl-max-ver\s+TLSv1\.2|force-tlsv12|no-tlsv13|ELBSecurityPolicy-(?:2016-08|TLS-1-2|FS-1-2)[A-Za-z0-9-]*|security_policy\s*=\s*["']TLS_1_2["'])/i,
     remediation: "Upgrade listeners and cloud TLS policies from TLS 1.2-only to TLS 1.3 with hybrid X25519MLKEM768:X25519 key establishment.",
   },
   {
     id: "ecdsa-p256",
-    name: "ECDSA-P256",
-    oid: "1.2.840.10045.4.3.2",
+    name: "ECDSA",
     primitive: "signature",
     nistLevel: 0,
     quantumSafe: false,
     standard: "FIPS 186-5 (Shor-vulnerable)",
-    hndl: "low-until-crqc",
-    eo14412: "migrate-by-2031-12-31",
+    hndl: "not-applicable-signature",
+    eo14412: "not-assessed",
     rx: /\b(?:ECDSA|ecdsa-sha2-nistp(?:256|384|521)|ES256|ES384|ES512|ECC_NIST_P256|EC_SIGN_P256)\b/i,
-    remediation: "Keep classical ECDSA while CAs/browsers stage ML-DSA; inventory HSM/KMS signing keys and test certificate-chain size tolerances before 2031.",
+    remediation: "Inventory signing keys and test supported signature profiles, certificate sizes and verifier compatibility.",
   },
   {
     id: "ed25519",
@@ -220,10 +247,10 @@ const CATALOG = [
     nistLevel: 0,
     quantumSafe: false,
     standard: "RFC 8032 (Shor-vulnerable)",
-    hndl: "low-until-crqc",
-    eo14412: "migrate-by-2031-12-31",
-    rx: /\b(?:Ed25519|ssh-ed25519|ed25519-dalek|@noble\/ed25519|EdDSA)\b/i,
-    remediation: "Safe against passive harvest-now-decrypt-later today; abstract signing behind crypto-agile interfaces ahead of 2031 signature migration.",
+    hndl: "not-applicable-signature",
+    eo14412: "not-assessed",
+    rx: /\b(?:Ed25519|ssh-ed25519|ed25519-dalek|@noble\/ed25519)\b/i,
+    remediation: "Inventory signing and verification paths separately from transport key establishment.",
   },
   {
     id: "secp256k1",
@@ -233,8 +260,8 @@ const CATALOG = [
     nistLevel: 0,
     quantumSafe: false,
     standard: "SEC 2 secp256k1 (Shor-vulnerable)",
-    hndl: "public-key-reuse-exposed",
-    eo14412: "migrate-by-2031-12-31",
+    hndl: "not-applicable-signature",
+    eo14412: "not-assessed",
     rx: /\bsecp256k1\b/i,
     remediation: "Avoid public-key reuse on-chain; track protocol-level post-quantum signature proposals (e.g., BIP-360).",
   },
@@ -247,9 +274,9 @@ const CATALOG = [
     quantumSafe: false,
     standard: "PKCS#1 / FIPS 186-5 (Shor-vulnerable)",
     hndl: "exposed-if-key-transport",
-    eo14412: "migrate-by-2030-2031",
-    rx: /\b(?:RSA-2048|RSA-3072|RSA-4096|RSA_2048|RSA_3072|RSA_4096|RSA_SIGN_[A-Z0-9_]+|RS256|RS384|RS512|ssh-rsa|rsa-sha2-256|rsa-sha2-512|generateKeyPairSync\(\s*["']rsa["'])\b/i,
-    remediation: "Eliminate static RSA key transport immediately; inventory RSA JWT/code-signing surfaces for ML-DSA transition before end-2031.",
+    eo14412: "not-assessed",
+    rx: /\b(?:RSA-2048|RSA-3072|RSA-4096|RSA_2048|RSA_3072|RSA_4096|RSA_SIGN_[A-Z0-9_]+|RS256|RS384|RS512|PS256|PS384|PS512|ssh-rsa|rsa-sha2-256|rsa-sha2-512|RSA-OAEP|RSA1_5|generateKeyPair(?:Sync)?\(\s*["']rsa(?=["'])(?!["']\s*,\s*\{[^}]*\bmodulusLength\s*:\s*(?:512|768|1024|1536)\b))\b/i,
+    remediation: "Verify RSA usage. Migrate RSA key transport and plan signing upgrades with relying parties.",
   },
   {
     id: "aes-128-gcm",
@@ -259,8 +286,8 @@ const CATALOG = [
     nistLevel: 1,
     quantumSafe: true,
     standard: "NIST FIPS 197 / SP 800-38D",
-    hndl: "protected-if-pq-kex",
-    eo14412: "compliant",
+    hndl: "depends-on-key-establishment",
+    eo14412: "not-assessed",
     rx: /\b(?:AES-128-GCM|TLS_AES_128_GCM_SHA256|ECDHE-(?:RSA|ECDSA)-AES128-GCM-SHA256|aes-128-gcm|AES128)\b/i,
     remediation: "128-bit symmetric AEAD meets NIST Level 1 under Grover's bound; prefer AES-256-GCM where CNSA 2.0 / NIST Level 5 symmetric margin is required.",
   },
@@ -272,8 +299,8 @@ const CATALOG = [
     nistLevel: 5,
     quantumSafe: true,
     standard: "NIST FIPS 197 / SP 800-38D",
-    hndl: "protected-if-pq-kex",
-    eo14412: "compliant",
+    hndl: "depends-on-key-establishment",
+    eo14412: "not-assessed",
     rx: /\b(?:AES-256-GCM|TLS_AES_256_GCM_SHA384|ECDHE-(?:RSA|ECDSA)-AES256-GCM-SHA384|aes-256-gcm|AES256)\b/i,
     remediation: "256-bit symmetric encryption remains quantum-resilient against Grover's algorithm when paired with post-quantum or hybrid key establishment.",
   },
@@ -281,11 +308,10 @@ const CATALOG = [
     id: "chacha20-poly1305",
     name: "ChaCha20-Poly1305",
     primitive: "ae",
-    nistLevel: 5,
     quantumSafe: true,
     standard: "RFC 8439",
-    hndl: "protected-if-pq-kex",
-    eo14412: "compliant",
+    hndl: "depends-on-key-establishment",
+    eo14412: "not-assessed",
     rx: /\b(?:ChaCha20-Poly1305|TLS_CHACHA20_POLY1305_SHA256|chacha20-poly1305)\b/i,
     remediation: "256-bit stream cipher AEAD remains quantum-resilient when session keys are established via hybrid PQC.",
   },
@@ -294,11 +320,10 @@ const CATALOG = [
     name: "HMAC-SHA256",
     oid: "1.2.840.113549.2.9",
     primitive: "mac",
-    nistLevel: 3,
     quantumSafe: true,
     standard: "NIST FIPS 198-1",
-    hndl: "protected",
-    eo14412: "compliant",
+    hndl: "not-applicable",
+    eo14412: "not-assessed",
     rx: /\b(?:createHmac\(\s*["']sha256["']|HMAC-SHA256|HS256)\b/i,
     remediation: "256-bit HMAC tokens and webhook signatures do not rely on factoring or discrete logarithms and remain quantum-resilient with >=256-bit random keys.",
   },
@@ -310,23 +335,22 @@ const CATALOG = [
     nistLevel: 2,
     quantumSafe: true,
     standard: "NIST FIPS 180-4",
-    hndl: "protected",
-    eo14412: "compliant",
+    hndl: "not-applicable",
+    eo14412: "not-assessed",
     rx: /\b(?:createHash\(\s*["']sha256["']|SHA-256|SHA256)\b/i,
-    remediation: "SHA-256 collision/preimage margins (NIST Level 2) remain strong against quantum search overheads; use SHA-384/512 for CNSA 2.0 Level 5 suites.",
+    remediation: "Check digest and authentication requirements separately from public-key migration.",
   },
   {
     id: "sha-384-512",
     name: "SHA-384 / SHA-512",
-    oid: "2.16.840.1.101.3.4.2.2",
     primitive: "hash",
     nistLevel: 4,
     quantumSafe: true,
     standard: "NIST FIPS 180-4",
-    hndl: "protected",
-    eo14412: "compliant",
+    hndl: "not-applicable",
+    eo14412: "not-assessed",
     rx: /\b(?:createHash\(\s*["']sha(?:384|512)["']|SHA-384|SHA384|SHA-512|SHA512)\b/i,
-    remediation: "SHA-384/512 satisfy NIST Level 4/5 and CNSA 2.0 digest requirements.",
+    remediation: "Verify the exact digest and its use before assigning an algorithm identifier.",
   },
   {
     id: "legacy-tls",
@@ -336,7 +360,7 @@ const CATALOG = [
     quantumSafe: false,
     standard: "Deprecated RFC 8996",
     hndl: "broken-classically",
-    eo14412: "disallow-now",
+    eo14412: "not-assessed",
     rx: /(?:ssl_protocols\s+[^;\n]*\b(?:SSLv[23]|TLSv1(?:\.[01])?(?!\.\d))|protocols\s+[^#\n]*\btls1\.[01](?!\d)|tls_(?:minimum|maximum)_protocol_version\s*:\s*["']?(?:TLSv1_[01]|SSLv3)["']?|min_tls_version\s*=\s*["']TLS_1_[01]["']|minimum_protocol_version\s*=\s*["'](?:TLSv1(?:\.1)?_2016|SSLv3)["']|ssl-min-ver\s+(?:SSLv3|TLSv1\.[01](?!\d)))/i,
     remediation: "Disable SSLv3, TLS 1.0, and TLS 1.1 immediately and require TLS 1.3 with hybrid X25519MLKEM768 key establishment.",
   },
@@ -348,11 +372,53 @@ const CATALOG = [
     quantumSafe: false,
     standard: "Deprecated (NIST SP 800-131A)",
     hndl: "broken-classically",
-    eo14412: "disallow-now",
-    rx: /(?:createHash\(\s*["'](?:md5|sha1)["']|hashlib\.(?:md5|sha1)\b|\b(?:ssh-dss|rsa-sha1)\b|ssl_ciphers\s+[^;\n]*(?:MD5|RC4|3DES))/,
-    remediation: "Replace SHA-1, MD5, RC4, or 3DES immediately in any security, integrity, or signing path with SHA-256/SHA-3 and TLS 1.3 AEAD.",
+    eo14412: "not-assessed",
+    rx: /(?:createHash\(\s*["'](?:md5|sha1)["']|hashlib\.(?:md5|sha1)\b|\b(?:ssh-dss|rsa-sha1)\b)/,
+    remediation: "Check the digest use. Retire MD5 and SHA-1 in security-sensitive applications.",
   },
 ];
+
+// Static evidence can identify a primitive, but cannot attest to a deployment.
+function evidenceKind(occ) {
+  const ctx = occ.additionalContext || "";
+  if (occ.package || ctx.startsWith("package=")) return "dependency";
+  if (ctx.startsWith("profile=")) return "profile";
+  if (occ.directive === "rsa-signature" || ctx === "directive=rsa-signature") return "reference";
+  if (occ.directive || ctx.startsWith("directive=")) return "configuration";
+  return "reference";
+}
+
+function describeAsset(asset) {
+  const evidence = [...new Set(asset.occurrences.map(evidenceKind))].sort().join(",");
+  const signingOnly = asset.id === "rsa-2048" && asset.occurrences.length > 0 && asset.occurrences.every(o =>
+    /^(?:jsonwebtoken|jwks-rsa|pyjwt|github\.com\/golang-jwt\/jwt)(?:\/v\d+)?$/i.test(o.package || "")
+    || /(?:^|;)package=(?:jsonwebtoken|jwks-rsa|pyjwt|github\.com\/golang-jwt\/jwt)(?:\/v\d+)?(?:;|$)/i.test(o.additionalContext || "")
+    || /^(?:rsa-signature|caddy-key_type)$/.test(o.directive || "")
+    || /^(?:profile=rsajwt|directive=(?:rsa-signature|caddy-key_type))$/.test(o.additionalContext || ""));
+  return signingOnly
+    ? { ...asset, evidence, primitive: "signature", hndl: "not-applicable-signature",
+        remediation: "Inventory RSA signature verifiers and plan a crypto-agile signing transition." }
+    : { ...asset, evidence };
+}
+
+function activeLine(line) {
+  // A removed SSH algorithm and a disabled directive are not configuration evidence.
+  if (/^\s*(?:#|\/\/|;|KexAlgorithms\s*(?:=\s*)?-)/i.test(line)) return "";
+  if (/^\s*ssl_ciphers\s+/i.test(line)) line = line.replace(/(^|[\s:"'])[!+-][^\s:;"']+/g, "$1");
+  return line.replace(/\s+(?:#|\/\/).*$/, "");
+}
+
+const JWT_RX = /\b(?:[RPE]S(?:256|384|512)|jwt\.sign|SignJWT|Set-Cookie.*jwt|cookie.*jwt)\b/i;
+
+function recordJwtSignal(text, file, addSignal) {
+  const idx = text.split(/\r?\n/).findIndex(line => JWT_RX.test(activeLine(line)));
+  if (idx >= 0) addSignal({ type: "jwt-auth-surface", file, line: idx + 1, detail: "JWT signing reference" });
+}
+
+function signingReference(id, line) {
+  return id === "rsa-2048" && /\b(?:[RP]S(?:256|384|512)|rsa-sha2-(?:256|512)|ssh-rsa|RSA_SIGN_\w+)\b/i.test(line)
+    && !/\b(?:RSA[-_]\d+|RSA-OAEP|RSA1_5|generateKeyPair(?:Sync)?)\b/i.test(line);
+}
 
 const CATALOG_BY_ID = new Map(CATALOG.map(rule => [rule.id, rule]));
 
@@ -367,44 +433,44 @@ const PACKAGE_MAP = {
   "@noble/curves": ["ecdh-nist", "ecdsa-p256", "ed25519", "secp256k1", "x25519"],
   "@noble/hashes": ["sha-256", "hmac-sha256"],
   "@noble/ciphers": ["aes-256-gcm", "chacha20-poly1305"],
-  "@noble/post-quantum": ["ml-kem-768", "ml-dsa-65", "slh-dsa"],
+  "@noble/post-quantum": ["ml-kem", "ml-dsa", "slh-dsa"],
   tweetnacl: ["x25519", "ed25519"],
   "libsodium-wrappers": ["x25519", "ed25519", "chacha20-poly1305"],
   elliptic: ["ecdh-nist", "ecdsa-p256", "secp256k1"],
   "node-forge": ["rsa-2048", "aes-256-gcm", "sha-256"],
   ssh2: ["x25519", "ecdh-nist", "ecdsa-p256", "ed25519", "rsa-2048"],
-  mlkem: ["ml-kem-768"],
+  mlkem: ["ml-kem"],
   // Rust (Cargo.lock / Cargo.toml)
   ring: ["ecdh-nist", "ecdsa-p256", "ed25519", "x25519", "rsa-2048", "aes-256-gcm", "chacha20-poly1305", "hmac-sha256", "sha-256"],
   rustls: ["x25519", "ecdh-nist", "ecdsa-p256", "aes-256-gcm", "chacha20-poly1305"],
-  "aws-lc-rs": ["ml-kem-768", "x25519", "ecdh-nist", "ecdsa-p256", "ed25519", "aes-256-gcm", "sha-256"],
-  "aws-lc-sys": ["ml-kem-768", "x25519", "ecdh-nist", "ecdsa-p256", "aes-256-gcm"],
+  "aws-lc-rs": ["ml-kem", "x25519", "ecdh-nist", "ecdsa-p256", "ed25519", "aes-256-gcm", "sha-256"],
+  "aws-lc-sys": ["ml-kem", "x25519", "ecdh-nist", "ecdsa-p256", "aes-256-gcm"],
   "ed25519-dalek": ["ed25519"],
   "x25519-dalek": ["x25519"],
   p256: ["ecdh-nist", "ecdsa-p256"],
   k256: ["secp256k1"],
   rsa: ["rsa-2048"],
   openssl: ["rsa-2048", "ecdh-nist", "ecdsa-p256", "x25519", "aes-256-gcm"],
-  pqcrypto: ["ml-kem-768", "ml-dsa-65"],
-  "pqcrypto-kyber": ["ml-kem-768"],
-  "pqcrypto-mlkem": ["ml-kem-768"],
-  "pqcrypto-dilithium": ["ml-dsa-65"],
-  "pqcrypto-mldsa": ["ml-dsa-65"],
-  "pqcrypto-sphincsplus": ["slh-dsa"],
+  pqcrypto: ["ml-kem", "ml-dsa"],
+  "pqcrypto-kyber": ["kyber"],
+  "pqcrypto-mlkem": ["ml-kem"],
+  "pqcrypto-dilithium": ["dilithium"],
+  "pqcrypto-mldsa": ["ml-dsa"],
+  "pqcrypto-sphincsplus": ["sphincs-plus"],
   "pqcrypto-hqc": ["hqc"],
-  "ml-kem": ["ml-kem-768"],
-  "ml-dsa": ["ml-dsa-65"],
+  "ml-kem": ["ml-kem"],
+  "ml-dsa": ["ml-dsa"],
   "slh-dsa": ["slh-dsa"],
-  fips203: ["ml-kem-768"],
-  fips204: ["ml-dsa-65"],
+  fips203: ["ml-kem"],
+  fips204: ["ml-dsa"],
   fips205: ["slh-dsa"],
-  rosenpass: ["ml-kem-768", "wireguard-pq-psk"],
+  rosenpass: ["wireguard-pq-psk"],
   // Go (go.mod)
   "golang.org/x/crypto": ["x25519", "ed25519", "chacha20-poly1305", "sha-256"],
-  "github.com/cloudflare/circl": ["ml-kem-768", "ml-dsa-65", "slh-dsa", "x25519", "ed25519"],
+  "github.com/cloudflare/circl": ["ml-kem", "ml-dsa", "slh-dsa", "x25519", "ed25519"],
   "github.com/golang-jwt/jwt": ["rsa-2048", "ecdsa-p256", "ed25519", "hmac-sha256"],
   "github.com/go-jose/go-jose": ["rsa-2048", "ecdsa-p256", "ed25519"],
-  "filippo.io/mlkem768": ["ml-kem-768"],
+  "filippo.io/mlkem768": ["ml-kem"],
   "github.com/caddyserver/caddy": ["x25519", "ecdsa-p256", "aes-256-gcm"],
   "golang.zx2c4.com/wireguard": ["wireguard-classical", "x25519", "chacha20-poly1305"],
   // Python (requirements.txt / pyproject.toml)
@@ -417,9 +483,9 @@ const PACKAGE_MAP = {
   pycryptodomex: ["rsa-2048", "ecdsa-p256", "aes-256-gcm", "sha-256"],
   paramiko: ["x25519", "ecdh-nist", "ecdsa-p256", "ed25519", "rsa-2048"],
   ecdsa: ["ecdsa-p256", "secp256k1"],
-  "liboqs-python": ["ml-kem-768", "ml-dsa-65", "slh-dsa", "hqc"],
-  "kyber-py": ["ml-kem-768"],
-  "dilithium-py": ["ml-dsa-65"],
+  "liboqs-python": ["ml-kem", "ml-dsa", "slh-dsa", "hqc"],
+  "kyber-py": ["kyber"],
+  "dilithium-py": ["dilithium"],
 };
 
 const JWT_PACKAGES = new Set([
@@ -736,7 +802,7 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
     let pqLine = 1;
     let mtuLine = null;
     for (let i = 0; i < lines.length; i++) {
-      const raw = lines[i];
+      const raw = activeLine(lines[i]);
       if (/^\s*\[Interface\]/i.test(raw)) ifaceLine = i + 1;
       if (/\b(?:rosenpass|pq[-_]?psk|post[-_]?quantum)\b/i.test(raw)) { hasPqPsk = true; pqLine = i + 1; }
       if (/^\s*MTU\s*=/i.test(raw)) mtuLine = i + 1;
@@ -753,7 +819,7 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
         type: "udp-wireguard",
         file: relPath,
         line: mtuLine || ifaceLine,
-        detail: hasPqPsk ? "WireGuard UDP tunnel with out-of-band PQ-PSK (verify 1420B MTU)" : "WireGuard UDP tunnel on classical Curve25519 without PQ-PSK",
+        detail: hasPqPsk ? "WireGuard PQ-PSK reference, verify per peer" : "WireGuard UDP tunnel uses Curve25519, verify per-peer PSK rotation",
       });
     }
     return true; // Do not run raw scanText over WireGuard files (prevents reading/echoing key lines)
@@ -761,9 +827,9 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
 
   // 2. Nginx configs
   if (base === "nginx.conf" || (ext === ".conf" && /\b(?:ssl_protocols|ssl_ecdh_curve|ssl_ciphers|proxy_pass)\b/.test(text))) {
-    const hasProxyHybrid = /proxy_ssl_conf_command\s+Curves\s+[^;\n]*MLKEM/i.test(text);
+    const hasProxyHybrid = /proxy_ssl_conf_command\s+Curves\s+[^;\n]*\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b/i.test(lines.map(activeLine).join("\n"));
     for (let i = 0; i < lines.length; i++) {
-      const raw = lines[i].replace(/#.*$/, "");
+      const raw = activeLine(lines[i]);
       if (!raw.trim()) continue;
       if (/^\s*ssl_protocols\b/i.test(raw)) {
         if (/\bTLSv1\.2\b/i.test(raw) && !/\bTLSv1\.3\b/i.test(raw)) {
@@ -778,7 +844,7 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
           addSignal({ type: "pure-pq-kex", file: relPath, line: i + 1, detail: "nginx ssl_ecdh_curve uses non-hybrid ML-KEM" });
         }
         if (hasHybrid && addSignal) {
-          addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "nginx hybrid X25519MLKEM768 enabled" });
+          addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "nginx hybrid ML-KEM configured" });
         }
       }
       if (/^\s*proxy_pass\s+https:\/\//i.test(raw) && !hasProxyHybrid && addSignal) {
@@ -795,7 +861,7 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
     let sawHybrid = false;
     let sawCurveLine = null;
     for (let i = 0; i < lines.length; i++) {
-      const raw = lines[i].replace(/#.*$/, "");
+      const raw = activeLine(lines[i]);
       if (!raw.trim()) continue;
       if (/^\s*protocols\s+/i.test(raw)) {
         if (/\btls1\.[01]\b/i.test(raw)) emit("legacy-tls", i + 1, "caddy-protocols");
@@ -806,10 +872,10 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
       }
       if (/^\s*curves\s+/i.test(raw)) {
         sawCurveLine = i + 1;
-        if (/\b(?:x25519mlkem768|secp256r1mlkem768)\b/i.test(raw)) {
+        if (/\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b/i.test(raw)) {
           sawHybrid = true;
-          emit("ml-kem-768", i + 1, "caddy-curves");
-          if (addSignal) addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "Caddyfile hybrid X25519MLKEM768 enabled" });
+          emit(/SecP384r1MLKEM1024/i.test(raw) ? "ml-kem-1024" : "ml-kem-768", i + 1, "caddy-curves");
+          if (addSignal) addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "Caddyfile hybrid ML-KEM configured" });
         } else {
           if (/\bx25519\b/i.test(raw)) emit("x25519", i + 1, "caddy-curves");
           if (/\b(?:secp256r1|p256|secp384r1|p384)\b/i.test(raw)) emit("ecdh-nist", i + 1, "caddy-curves");
@@ -840,15 +906,15 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
     let upstreamLine = 1;
     let upstreamHasHybrid = false;
     for (let i = 0; i < lines.length; i++) {
-      const raw = lines[i].replace(/#.*$/, "");
+      const raw = activeLine(lines[i]);
       if (!raw.trim()) continue;
       if (/UpstreamTlsContext/.test(raw)) { inUpstream = true; upstreamLine = i + 1; upstreamHasHybrid = false; }
       if (/DownstreamTlsContext/.test(raw)) { inUpstream = false; }
-      if (/ecdh_curves\s*:/i.test(raw) || /^\s*-\s*["']?(?:X25519MLKEM768|X25519|P-256|P-384)["']?\s*$/i.test(raw)) {
-        if (/X25519MLKEM768|SecP256r1MLKEM768/i.test(raw)) {
-          emit("ml-kem-768", i + 1, "envoy-ecdh_curves");
+      if (/ecdh_curves\s*:/i.test(raw) || /^\s*-\s*["']?(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024|X25519|P-256|P-384)["']?\s*$/i.test(raw)) {
+        if (/\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b/i.test(raw)) {
+          emit(/SecP384r1MLKEM1024/i.test(raw) ? "ml-kem-1024" : "ml-kem-768", i + 1, "envoy-ecdh_curves");
           if (inUpstream) upstreamHasHybrid = true;
-          else if (addSignal) addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "Envoy downstream hybrid X25519MLKEM768 enabled" });
+          else if (addSignal) addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "Envoy downstream hybrid ML-KEM configured" });
         } else if (/\bX25519\b/i.test(raw)) {
           emit("x25519", i + 1, "envoy-ecdh_curves");
         } else if (/\bP-(?:256|384)\b/i.test(raw)) {
@@ -867,26 +933,26 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
       }
     }
     if (inUpstream && !upstreamHasHybrid && addSignal) {
-      addSignal({ type: "origin-tls-hop", file: relPath, line: upstreamLine, detail: "Envoy UpstreamTlsContext lacks hybrid X25519MLKEM768 on origin leg" });
+      addSignal({ type: "origin-tls-hop", file: relPath, line: upstreamLine, detail: "Envoy UpstreamTlsContext requires separate origin group verification" });
     }
   }
 
   const isHaProxy = base === "haproxy.cfg" || (ext === ".cfg" && /\b(?:ssl-default-bind|ssl-default-server)\b/.test(text));
   if (isHaProxy) {
-    const hasGlobalServerHybrid = /ssl-default-server-curves\s+[^\r\n#]*\b(?:X25519MLKEM768|SecP256r1MLKEM768)\b/i.test(text);
+    const hasGlobalServerHybrid = /ssl-default-server-curves\s+[^\r\n#]*\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b/i.test(lines.map(activeLine).join("\n"));
     for (let i = 0; i < lines.length; i++) {
-      const raw = lines[i].replace(/#.*$/, "");
+      const raw = activeLine(lines[i]);
       if (!raw.trim()) continue;
       if (/^\s*ssl-default-bind-curves\b/i.test(raw)) {
-        if (/\b(?:X25519MLKEM768|SecP256r1MLKEM768)\b/i.test(raw)) {
-          emit("ml-kem-768", i + 1, "haproxy-bind-curves");
-          if (addSignal) addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "HAProxy hybrid X25519MLKEM768 bind curves enabled" });
+        if (/\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b/i.test(raw)) {
+          emit(/SecP384r1MLKEM1024/i.test(raw) ? "ml-kem-1024" : "ml-kem-768", i + 1, "haproxy-bind-curves");
+          if (addSignal) addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "HAProxy hybrid ML-KEM bind curves enabled" });
         } else if (/\bX25519\b/i.test(raw)) {
           emit("x25519", i + 1, "haproxy-bind-curves");
         }
       }
-      if (/^\s*server\s+.*\bssl\b/i.test(raw) && !/X25519MLKEM768/i.test(raw) && !hasGlobalServerHybrid && addSignal) {
-        addSignal({ type: "origin-tls-hop", file: relPath, line: i + 1, detail: "HAProxy TLS backend server hop without hybrid X25519MLKEM768" });
+      if (/^\s*server\s+.*\bssl\b/i.test(raw) && !/\b(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)\b/i.test(raw) && !hasGlobalServerHybrid && addSignal) {
+        addSignal({ type: "origin-tls-hop", file: relPath, line: i + 1, detail: "HAProxy TLS backend server hop without hybrid ML-KEM" });
       }
       if (/\b(?:force-tlsv12|no-tlsv13|ssl-max-ver\s+TLSv1\.2)\b/i.test(raw)) {
         emit("tls-12-classical", i + 1, "haproxy-tls");
@@ -901,21 +967,26 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
     let inCloudfront = false;
     let cfOriginLine = null;
     for (let i = 0; i < lines.length; i++) {
-      const raw = lines[i].replace(/(?:#|\/\/).*$/, "");
+      const raw = activeLine(lines[i]).replace(/\/\/.*$/, "");
       if (!raw.trim()) continue;
       if (/resource\s+"aws_cloudfront_distribution"/.test(raw)) inCloudfront = true;
-      if (inCloudfront && /origin_ssl_protocols/.test(raw)) cfOriginLine = i + 1;
+      if (inCloudfront && /origin_ssl_protocols/.test(raw)) {
+        cfOriginLine = i + 1;
+        if (/origin_ssl_protocols\s*=\s*\[\s*"TLSv1\.2"\s*\]/.test(raw)) emit("tls-12-classical", i + 1, "terraform:origin_ssl_protocols");
+      }
 
-      // AWS ALB / ELB SSL policies
+      // Google Cloud and AWS listener policies
+      if (/\bpost_quantum_key_exchange\s*=\s*"(?:ENABLED|DEFAULT)"/.test(raw)) {
+        emit("ml-kem-768", i + 1, "terraform:gcp-enabled");
+        if (addSignal) addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: "Google Cloud permits hybrid key exchange for capable clients" });
+      }
       const albMatch = raw.match(/ssl_policy\s*=\s*"([^"]+)"/);
       if (albMatch) {
         const policy = albMatch[1];
-        if (/-PQ-|MLKEM/i.test(policy)) {
-          emit("ml-kem-768", i + 1, `terraform:${policy}`);
+        if (/^ELBSecurityPolicy-TLS13-1-[0-3]-(?:(?:Res|Ext[12])-)?(?:FIPS-)?PQ-2025-09$/i.test(policy)) {
+          emit("ml-kem", i + 1, `terraform:${policy}`);
           if (addSignal) addSignal({ type: "hybrid-tls-listener", file: relPath, line: i + 1, detail: `Terraform AWS ALB hybrid PQ policy ${policy}` });
-        } else if (/TLS13/i.test(policy)) {
-          emit("x25519", i + 1, `terraform:${policy}`);
-        } else {
+        } else if (/^ELBSecurityPolicy-(?:2016-08|TLS-1-2|FS-1-2)/.test(policy)) {
           emit("tls-12-classical", i + 1, `terraform:${policy}`);
           if (addSignal) addSignal({ type: "tls12-only", file: relPath, line: i + 1, detail: `Terraform AWS ALB classical TLS 1.2 policy ${policy}` });
         }
@@ -926,9 +997,8 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
       if (cfMin) {
         const ver = cfMin[1];
         if (/^(?:SSLv3|TLSv1(?:\.1)?_)/i.test(ver)) emit("legacy-tls", i + 1, `terraform:${ver}`);
-        else if (/TLSv1\.2/i.test(ver)) {
-          emit("tls-12-classical", i + 1, `terraform:${ver}`);
-          if (addSignal) addSignal({ type: "tls12-only", file: relPath, line: i + 1, detail: `Terraform CloudFront minimum_protocol_version ${ver}` });
+        else if (/TLSv1\.2/i.test(ver) && addSignal) {
+          addSignal({ type: "tls12-minimum", file: relPath, line: i + 1, detail: "TLS 1.2 allowed. Check negotiated versions and groups." });
         }
       }
       const apiSec = raw.match(/security_policy\s*=\s*"(TLS_1_[012])"/);
@@ -942,14 +1012,9 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
       if (gcpMin) {
         const ver = gcpMin[1];
         if (/^TLS_1_[01]$/.test(ver)) emit("legacy-tls", i + 1, `terraform:gcp:${ver}`);
-        else if (ver === "TLS_1_2") {
-          emit("tls-12-classical", i + 1, `terraform:gcp:${ver}`);
-          if (addSignal) addSignal({ type: "tls12-only", file: relPath, line: i + 1, detail: "Terraform GCP SSL policy min_tls_version TLS_1_2" });
+        else if (ver === "TLS_1_2" && addSignal) {
+          addSignal({ type: "tls12-minimum", file: relPath, line: i + 1, detail: "TLS 1.2 allowed. Check negotiated versions and groups." });
         }
-      }
-      const gcpProf = raw.match(/profile\s*=\s*"(COMPATIBLE|MODERN|RESTRICTED)"/);
-      if (gcpProf && /\bgoogle_compute_ssl_policy\b/.test(text)) {
-        emit("x25519", i + 1, `terraform:gcp-profile:${gcpProf[1]}`);
       }
     }
     if (cfOriginLine && addSignal) {
@@ -960,7 +1025,7 @@ function parseInfraConfig(content, relPath, mergeHit, addSignal) {
   // 6. OpenSSH sshd_config / ssh_config
   if (base === "sshd_config" || base === "ssh_config") {
     for (let i = 0; i < lines.length; i++) {
-      const raw = lines[i].replace(/#.*$/, "");
+      const raw = activeLine(lines[i]);
       if (!raw.trim()) continue;
       if (/^\s*KexAlgorithms\b/i.test(raw)) {
         if (/mlkem768x25519-sha256/i.test(raw) && addSignal) {
@@ -980,13 +1045,15 @@ function scanText(content, sourceLabel = "snippet") {
   const hits = new Map();
   const lines = String(content || "").split(/\r?\n/);
   for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
+    const line = activeLine(lines[idx]);
+    if (!line.trim()) continue;
     for (const rule of CATALOG) {
       if (rule.rx.source === "^$") continue;
       if (!rule.rx.test(line)) continue;
       if (!hits.has(rule.id)) hits.set(rule.id, { ...rule, occurrences: [] });
       const rec = hits.get(rule.id);
-      if (rec.occurrences.length < 12) rec.occurrences.push({ file: safeLabel, line: idx + 1 });
+      if (rec.occurrences.length < 12) rec.occurrences.push({ file: safeLabel, line: idx + 1,
+        ...(signingReference(rule.id, line) ? { directive: "rsa-signature" } : {}) });
     }
   }
   return [...hits.values()];
@@ -1030,14 +1097,10 @@ function scanSnippet(content, sourceLabel = "snippet", options = {}) {
       const rule = CATALOG_BY_ID.get(hit.id);
       for (const occ of hit.occurrences) mergeHit(rule, occ);
     }
-  }
-  if (!isLockfile && /\b(?:RS256|RS384|RS512|ES256|ES384|EdDSA|jwt\.sign|SignJWT|Set-Cookie.*jwt|cookie.*jwt)\b/i.test(text)) {
-    const lines = text.split(/\r?\n/);
-    const idx = lines.findIndex(l => /\b(?:RS256|RS384|RS512|ES256|ES384|EdDSA|jwt\.sign|SignJWT)\b/i.test(l));
-    addSignal({ type: "jwt-auth-surface", file: safeLabel, line: idx >= 0 ? idx + 1 : 1, detail: "asymmetric JWT signing algorithm referenced" });
+    recordJwtSignal(text, safeLabel, addSignal);
   }
 
-  const assets = [...findings.values()].sort((a, b) => Number(a.quantumSafe) - Number(b.quantumSafe) || a.id.localeCompare(b.id));
+  const assets = [...findings.values()].map(describeAsset).sort((a, b) => Number(a.quantumSafe) - Number(b.quantumSafe) || a.id.localeCompare(b.id));
   return {
     schema: "pqc-posture.scan.v1",
     scanned_at: options.at || new Date().toISOString(),
@@ -1054,9 +1117,11 @@ function buildSummary(scannedFiles, skippedCount, assets) {
     scanned_files: scannedFiles,
     skipped_secret_paths: skippedCount,
     total_algorithms: assets.length,
-    quantum_vulnerable: assets.filter(a => !a.quantumSafe).length,
+    quantum_vulnerable: assets.filter(a => a.quantumSafe === false).length,
+    needs_verification: assets.filter(a => a.quantumSafe == null).length,
     quantum_safe: assets.filter(a => a.quantumSafe).length,
-    hndl_exposed_now: assets.filter(a => a.hndl === "exposed-now" || a.hndl === "exposed-if-key-transport").length,
+    hndl_exposed_now: null, // Static scans do not observe transport sessions.
+    potential_hndl: assets.filter(a => a.hndl === "potential-exposure" || a.hndl === "exposed-if-key-transport").length,
     deprecated_broken: assets.filter(a => a.hndl === "broken-classically").length,
   };
 }
@@ -1125,25 +1190,20 @@ function scanDirectory(rootDir, options = {}) {
       if (stat.size > sizeCap) continue;
       scannedFiles++;
       const text = fs.readFileSync(full, "utf8");
-      const isLockfile = LOCKFILE_NAMES.has(ent.name);
-      parseLockfile(text, rel, mergeHit, addSignal);
+      const isLockfile = parseLockfile(text, rel, mergeHit, addSignal);
       const skipRaw = isLockfile || parseInfraConfig(text, rel, mergeHit, addSignal);
       if (!skipRaw) {
         for (const hit of scanText(text, rel)) {
           const rule = CATALOG_BY_ID.get(hit.id);
           for (const occ of hit.occurrences) mergeHit(rule, occ);
         }
-        if (/\b(?:RS256|RS384|RS512|ES256|ES384|EdDSA|jwt\.sign|SignJWT)\b/.test(text)) {
-          const lines = text.split(/\r?\n/);
-          const idx = lines.findIndex(l => /\b(?:RS256|RS384|RS512|ES256|ES384|EdDSA|jwt\.sign|SignJWT)\b/.test(l));
-          addSignal({ type: "jwt-auth-surface", file: rel, line: idx >= 0 ? idx + 1 : 1, detail: "asymmetric JWT signing algorithm referenced" });
-        }
+        recordJwtSignal(text, rel, addSignal);
       }
     }
   }
   walk(root);
 
-  const assets = [...findings.values()].sort((a, b) => Number(a.quantumSafe) - Number(b.quantumSafe) || a.id.localeCompare(b.id));
+  const assets = [...findings.values()].map(describeAsset).sort((a, b) => Number(a.quantumSafe) - Number(b.quantumSafe) || a.id.localeCompare(b.id));
   const summary = buildSummary(scannedFiles, skippedSecrets.length, assets);
   return {
     schema: "pqc-posture.scan.v1",
@@ -1172,6 +1232,14 @@ function probeLocalCrypto() {
   };
 }
 
+function tlsEvidence(ep) {
+  const group = ep.ephemeral_key_exchange || "";
+  const hybrid = ep.protocol === "TLSv1.3" && /^(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)$/i.test(group);
+  const legacy = /^(?:TLSv1(?:[.][01])?$|SSL)/i.test(ep.protocol || "");
+  const classical = /^(?:X25519|X448|prime256v1|secp(?:256|384|521)r1|P-(?:256|384|521)|ECDH|DH)$/i.test(group);
+  return { hybrid, legacy, known: hybrid || legacy || classical };
+}
+
 function probeTlsWithOptions(hostname, port, timeoutMs, extraOpts = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -1198,7 +1266,7 @@ function probeTlsWithOptions(hostname, port, timeoutMs, extraOpts = {}) {
             protocol,
             cipher: cipher?.standardName || cipher?.name || null,
             ephemeral_key_exchange: kexName,
-            hybrid_pqc_kex: /MLKEM|Kyber/i.test(String(kexName)),
+            hybrid_pqc_kex: tlsEvidence({ protocol, ephemeral_key_exchange: kexName }).hybrid,
             cert_issuer: cert?.issuer?.O || cert?.issuer?.CN || null,
             cert_valid_to: cert?.valid_to ? new Date(validTo).toISOString() : null,
             cert_days_remaining: daysRemaining,
@@ -1258,13 +1326,15 @@ function toCycloneDxCbom(scanResult, runtime = null, tlsChecks = []) {
         assetType: "algorithm",
         algorithmProperties: {
           primitive: cdxPrimitive,
-          nistQuantumSecurityLevel: asset.nistLevel,
+          ...(Number.isInteger(asset.nistLevel) ? { nistQuantumSecurityLevel: asset.nistLevel } : {}),
         },
         ...(asset.oid ? { oid: asset.oid } : {}),
       },
       ...(occurrences.length ? { evidence: { occurrences } } : {}),
       properties: [
-        { name: "pqc:quantumSafe", value: String(asset.quantumSafe) },
+        ...(asset.targetLevel ? [{ name: "pqc:targetCategory", value: String(asset.targetLevel) }] : []),
+        { name: "pqc:evidence", value: asset.evidence || "reference" },
+        { name: "pqc:quantumSafe", value: String(asset.quantumSafe ?? "unverified") },
         { name: "pqc:standard", value: asset.standard },
         { name: "pqc:hndlExposure", value: asset.hndl },
         { name: "pqc:eo14412Status", value: asset.eo14412 },
@@ -1274,18 +1344,19 @@ function toCycloneDxCbom(scanResult, runtime = null, tlsChecks = []) {
     };
   });
   for (const ep of tlsChecks) {
+    const { hybrid, known } = tlsEvidence(ep);
     components.push({
       type: "cryptographic-asset",
       "bom-ref": `crypto:protocol:tls:${ep.hostname}`,
       name: `${ep.hostname} (${ep.protocol || "TLS"})`,
       cryptoProperties: {
         assetType: "protocol",
-        protocolProperties: { type: "tls", version: String(ep.protocol || "").replace(/^TLSv/i, "") || "1.3" },
+        protocolProperties: { type: "tls", version: String(ep.protocol || "").replace(/^TLSv/i, "") || "unknown" },
       },
       properties: [
         { name: "pqc:cipher", value: String(ep.cipher || "unknown") },
         { name: "pqc:keyExchange", value: String(ep.ephemeral_key_exchange || "unknown") },
-        { name: "pqc:hybridPqcKex", value: String(Boolean(ep.hybrid_pqc_kex)) },
+        { name: "pqc:hybridPqcKex", value: known ? String(hybrid) : "unverified" },
         { name: "pqc:certDaysRemaining", value: String(ep.cert_days_remaining ?? "unknown") },
       ],
     });
@@ -1299,7 +1370,7 @@ function toCycloneDxCbom(scanResult, runtime = null, tlsChecks = []) {
     version: 1,
     metadata: {
       timestamp,
-      tools: { components: [{ type: "application", name: "pqc-posture-cli", version: "1.1.0" }] },
+      tools: { components: [{ type: "application", name: "pqc-posture-cli", version: require("../package.json").version }] },
       component: { type: "application", name: safeTarget },
       ...(runtime ? { properties: Object.entries(runtime).filter(([, v]) => v !== null).map(([k, v]) => ({ name: `host:${k}`, value: String(v) })) } : {}),
     },
@@ -1322,4 +1393,5 @@ module.exports = {
   scanSnippet,
   scanText,
   toCycloneDxCbom,
+  tlsEvidence,
 };

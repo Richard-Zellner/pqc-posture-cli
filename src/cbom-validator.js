@@ -1,7 +1,8 @@
 "use strict";
-// Deterministic CycloneDX 1.6 CBOM schema & secret-hygiene validator.
+// Local checks for the scanner’s CycloneDX 1.6 profile and secret hygiene.
 // Zero third-party dependencies.
-const { isSecretPath } = require("./index");
+const { CATALOG, isSecretPath } = require("./index");
+const byRef = new Map(CATALOG.map(rule => [`crypto:algorithm:${rule.id}`, rule]));
 
 const CDX_ASSET_TYPES = new Set(["algorithm", "certificate", "protocol", "related-crypto-material"]);
 const CDX_PRIMITIVES = new Set([
@@ -88,8 +89,17 @@ function validateCbom(cbom) {
           if (!CDX_PRIMITIVES.has(ap.primitive)) {
             errors.push(`${prefix}.algorithmProperties.primitive "${ap.primitive}" is not a valid CycloneDX 1.6 primitive`);
           }
-          if (!Number.isInteger(ap.nistQuantumSecurityLevel) || ap.nistQuantumSecurityLevel < 0 || ap.nistQuantumSecurityLevel > 6) {
+          if (ap.nistQuantumSecurityLevel !== undefined && (!Number.isInteger(ap.nistQuantumSecurityLevel) || ap.nistQuantumSecurityLevel < 0 || ap.nistQuantumSecurityLevel > 6)) {
             errors.push(`${prefix}.algorithmProperties.nistQuantumSecurityLevel must be an integer 0..6`);
+          }
+        }
+        // Schema checks alone cannot catch a valid OID attached to the wrong algorithm.
+        const rule = byRef.get(ref);
+        if (rule) {
+          if (c.name !== rule.name) errors.push(`${prefix}.name does not match ${ref}`);
+          if (cp.oid !== rule.oid) errors.push(`${prefix}.cryptoProperties.oid does not match ${ref}`);
+          if (ap?.nistQuantumSecurityLevel !== rule.nistLevel) {
+            errors.push(`${prefix}.nistQuantumSecurityLevel does not match ${ref}`);
           }
         }
         const topOid = c.oid;

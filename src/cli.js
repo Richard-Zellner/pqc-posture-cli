@@ -39,6 +39,7 @@ function toSarif(scan, triage) {
         },
         properties: {
           priority: row.priority,
+          evidence: row.evidence,
           bucket: row.bucket,
           deadline: row.deadline,
           ...(row.oid ? { oid: row.oid } : {}),
