@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 const fs = require("node:fs"), path = require("node:path");
+const { parseArgs } = require("node:util");
 const { probeLocalCrypto, probeTlsEndpoint, scanDirectory, toCycloneDxCbom, isSecretPath } = require("./index");
 const { assertValidCbom } = require("./cbom-validator");
 const { triageScan } = require("./triage");
@@ -106,13 +107,18 @@ function toSarif(scan, triage) {
   };
 }
 
-function checkFailOnThreshold(failOn, triage) {
-  if (!failOn) return;
+function normalizeThreshold(failOn) {
   const norm = String(failOn).trim().toLowerCase();
-  const counts = triage.counts || {};
   if (!["p0", "p1", "p2", "breakage"].includes(norm)) {
     throw new Error(`Unsupported --fail-on "${failOn}"; expected p0, p1, p2, or breakage`);
   }
+  return norm;
+}
+
+function checkFailOnThreshold(failOn, triage) {
+  if (!failOn) return;
+  const norm = normalizeThreshold(failOn);
+  const counts = triage.counts || {};
   const p0 = counts.remediate_broken_now || 0;
   const p1 = counts.immediate_hndl_fix || 0;
   const p2 = counts.stage_webpki_2031 || 0;
@@ -123,18 +129,50 @@ function checkFailOnThreshold(failOn, triage) {
   if (norm === "breakage" && brk > 0) throw new Error(`CI gate failed (--fail-on breakage): ${brk} protocol/size breakage risk(s) detected`);
 }
 
+function parseOptions(args) {
+  const string = { type: "string" };
+  const { values, tokens } = parseArgs({
+    args, tokens: true,
+    options: {
+      dir: string, out: string, format: string, tls: string, regime: string, at: string,
+      "fail-on": string, "secret-years": string, "migration-years": string,
+      runtime: { type: "boolean" }, help: { type: "boolean", short: "h" },
+    },
+  });
+  const seen = new Set();
+  for (const token of tokens) {
+    if (token.kind !== "option") continue;
+    if (seen.has(token.name)) throw new Error(`Repeated option --${token.name}`);
+    if (token.value?.trim() === "") throw new Error(`Empty value for --${token.name}`);
+    seen.add(token.name);
+  }
+  if (values["fail-on"]) normalizeThreshold(values["fail-on"]);
+  for (const name of ["secret-years", "migration-years"]) {
+    if (values[name] === undefined) continue;
+    const years = Number(values[name]);
+    if (!Number.isFinite(years) || years < 0) throw new Error(`--${name} requires a non-negative number`);
+    values[name] = years;
+  }
+  return values;
+}
+
 async function main(argv = process.argv.slice(2)) {
-  const get = flag => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
-  const out = get("--out");
-  const dir = path.resolve(get("--dir") || process.cwd());
-  const format = get("--format") || "summary";
-  const tlsHost = get("--tls");
-  const withRuntime = argv.includes("--runtime");
-  const secretYears = get("--secret-years") ? Number(get("--secret-years")) : undefined;
-  const migrationYears = get("--migration-years") ? Number(get("--migration-years")) : undefined;
-  const regime = get("--regime") || undefined;
-  const at = get("--at") || undefined;
-  const failOn = get("--fail-on") || undefined;
+  const options = parseOptions(argv);
+  if (options.help) {
+    process.stdout.write(`Usage: pqc-posture [--dir PATH] [--format summary|cbom|triage|sarif|snippets] [--out FILE]
+  --fail-on p0|p1|p2|breakage   Exit with a failure after writing the report if the threshold is met
+  --secret-years N             Confidentiality period in years
+  --migration-years N          Migration duration in years
+  --regime NAME                Label the triage report
+  --at TIMESTAMP               Set the scan timestamp
+  --runtime                    Include the local runtime
+  --tls HOST                   Check an allowed host
+`);
+    return;
+  }
+  const { out, format = "summary", tls: tlsHost, runtime: withRuntime, regime, at,
+    "secret-years": secretYears, "migration-years": migrationYears, "fail-on": failOn } = options;
+  const dir = path.resolve(options.dir || process.cwd());
 
   const scan = scanDirectory(dir, ...(at ? [{ at }] : []));
   const runtime = withRuntime ? probeLocalCrypto() : null;

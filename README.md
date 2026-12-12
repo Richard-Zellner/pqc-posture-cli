@@ -20,6 +20,24 @@ node src/cli.js --dir . --format sarif --out pqc-results.sarif
 node src/cli.js --dir . --format snippets
 ```
 
+## Use a report in CI
+
+At [Quantum Investing](https://quantuminvesting.io/pqc/), we want a report
+we can read when a check fails. To save the findings before failing a build,
+run the CLI with a threshold and an output file.
+
+```bash
+node src/cli.js --dir . --format=sarif --out pqc-results.sarif --fail-on=p0
+```
+
+If a finding meets the threshold, the CLI writes the report and exits with
+status 1. If an option is missing a value, misspelled or repeated, the CLI
+stops before it scans or writes a report. A file left over from a previous
+run can still exist. Use a fresh output path for each build.
+
+Both `--fail-on p0` and `--fail-on=p0` work. Run `node src/cli.js --help`
+to see the available options without starting a scan.
+
 ## NIST PQC Migration Reference & Browser Workbench
 
 - Try the free, browser-local PQC Readiness & CycloneDX 1.6 CBOM Workbench (zero uploads, zero cookies) at [quantuminvesting.io/pqc/](https://quantuminvesting.io/pqc/).
