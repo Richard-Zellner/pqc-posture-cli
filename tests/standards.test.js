@@ -224,7 +224,16 @@ test("protected roots, inline WireGuard keys and private file exports", async t 
   const run = target => main(["--dir", dir, "--format", "cbom", "--out", target]);
   fs.writeFileSync(out, "prior report");
   await run(out);
-  assert.equal(JSON.parse(fs.readFileSync(out, "utf8")).components[0].name, "ML-KEM-768");
+  const cbom = JSON.parse(fs.readFileSync(out, "utf8"));
+  assert.equal(cbom.components[0].name, "ML-KEM-768");
+  const sarif = path.join(dir, "report.sarif");
+  await main(["--dir", dir, "--format", "sarif", "--out", sarif]);
+  const driver = JSON.parse(fs.readFileSync(sarif, "utf8")).runs[0].tool.driver;
+  const { name, version } = require("../package.json");
+  for (const tool of [cbom.metadata.tools.components[0], driver]) {
+    assert.equal(tool.name, name);
+    assert.equal(tool.version, version);
+  }
   if (process.platform !== "win32") {
     assert.equal(fs.statSync(out).mode & 0o077, 0);
     const alias = path.join(dir, "linked");

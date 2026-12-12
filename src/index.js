@@ -1,4 +1,5 @@
 "use strict";
+const TOOL = require("./tool");
 // Deterministic, secret-blind Post-Quantum Cryptography (PQC) Readiness & CycloneDX 1.6 CBOM scanner.
 // Zero third-party dependencies, zero network calls during repository scans, and strict refusal of secret-bearing files.
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto"), tls = require("node:tls");
@@ -1382,7 +1383,7 @@ function toCycloneDxCbom(scanResult, runtime = null, tlsChecks = []) {
     version: 1,
     metadata: {
       timestamp,
-      tools: { components: [{ type: "application", name: "pqc-posture-cli", version: require("../package.json").version }] },
+      tools: { components: [{ type: "application", ...TOOL }] },
       component: { type: "application", name: safeTarget },
       ...(runtime ? { properties: Object.entries(runtime).filter(([, v]) => v !== null).map(([k, v]) => ({ name: `host:${k}`, value: String(v) })) } : {}),
     },

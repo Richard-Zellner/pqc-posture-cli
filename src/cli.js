@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const TOOL = require("./tool");
 const fs = require("node:fs"), path = require("node:path");
 const { probeLocalCrypto, probeTlsEndpoint, scanDirectory, toCycloneDxCbom, isSecretPath } = require("./index");
 const { assertValidCbom } = require("./cbom-validator");
@@ -110,8 +111,7 @@ function toSarif(scan, triage) {
     runs: [{
       tool: {
         driver: {
-          name: "pqc-posture-cli",
-          version: require("../package.json").version,
+          ...TOOL,
           informationUri: "https://github.com/Richard-Zellner/pqc-posture-cli",
           rules,
         },
