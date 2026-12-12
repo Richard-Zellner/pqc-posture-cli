@@ -57,6 +57,35 @@ test("scanDirectory + CBOM validation + triage + SARIF + snippets", () => {
   }
 });
 
+test("CLI rejects ambiguous options before writing a report", async t => {
+  const fixture = makeSampleFixture();
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const output = path.join(fixture, "report.json");
+  for (const [options, reason] of [
+    [["--fail-on"], /--fail-on/],
+    [["--fail-on="], /--fail-on/],
+    [["--fail-on", "p3"], /--fail-on/],
+    [["--fail-on", "p0", "--fail-on", "p2"], /--fail-on/],
+    [["--failon", "p0"], /--failon/],
+    [["--format", "sarif", "--secret-years", "later"], /--secret-years/],
+    [["--migration-years=-1"], /--migration-years/],
+    [["--out"], /--out/],
+  ]) {
+    await assert.rejects(() => main(["--dir", fixture, "--out", output, ...options]), reason);
+    assert.equal(fs.existsSync(output), false);
+  }
+});
+
+test("CLI accepts equals syntax and preserves zero and fractional years", async t => {
+  const fixture = makeSampleFixture();
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const output = path.join(fixture, "report.json");
+  await main([`--dir=${fixture}`, "--out", output, "--format=triage", "--secret-years=0", "--migration-years", "1.5"]);
+  const report = JSON.parse(fs.readFileSync(output, "utf8"));
+  assert.equal(report.mosca.confidentiality_years, 0);
+  assert.equal(report.mosca.migration_years, 1.5);
+});
+
 test("CLI writes SARIF output and enforces --fail-on p0", async () => {
   const fixture = makeSampleFixture();
   const outFile = path.join(fixture, "out.sarif");
@@ -69,6 +98,8 @@ test("CLI writes SARIF output and enforces --fail-on p0", async () => {
       () => main(["--dir", fixture, "--format", "triage", "--out", path.join(fixture, "triage.json"), "--fail-on", "p0"]),
       /CI gate failed \(--fail-on p0\)/,
     );
+    const report = JSON.parse(fs.readFileSync(path.join(fixture, "triage.json"), "utf8"));
+    assert.ok(report.counts.remediate_broken_now > 0);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
   }
