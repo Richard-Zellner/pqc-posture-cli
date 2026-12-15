@@ -12,6 +12,11 @@ const HYBRID_COMPLIANT_RX = /\b(?:X25519MLKEM768|x25519mlkem768|SecP256r1MLKEM76
 const PURE_PQ_ONLY_LINE_RX = /^\+(?!\+\+)\s*(?:ssl_ecdh_curve|curves|ecdh_curves|KexAlgorithms|ssl-default-(?:bind|server)-curves)\b.*(?:\bML-?KEM-?(?:512|768|1024)\b|\bmlkem(?:512|768|1024)\b)/i;
 const COMMERCIAL_COPY_RX = /\$\s*\d+(?:,\d{3})*|\b(?:paid waitlist|blueprint sprint|checkout|billing|subscribe for \$|price target|stock pick)\b/i;
 
+const VERIFY_HYBRID_TLS = 'openssl s_client -tls1_3 -groups X25519MLKEM768 -brief -verify_return_error'
+  + ' -connect "${PQC_TLS_HOST:?Set PQC_TLS_HOST to an authorized DNS name}:${PQC_TLS_PORT:-443}"'
+  + ' -servername "$PQC_TLS_HOST" -verify_hostname "$PQC_TLS_HOST" </dev/null';
+const TLS_TEST_SCOPE = " Check client compatibility before removing TLS 1.2. Set PQC_TLS_HOST to an authorized DNS name. This OpenSSL 3.5+ command requires hybrid TLS. Test ordinary connections separately.";
+
 const SNIPPET_CATALOG = [
   {
     id: "nginx-tls13-hybrid",
@@ -20,25 +25,25 @@ const SNIPPET_CATALOG = [
     phase: "30-day",
     target_surface: "nginx.conf",
     title: "Nginx + OpenSSL 3.5+ hybrid TLS 1.3 (X25519MLKEM768)",
-    summary: "Upgrade Nginx listeners and upstream proxy_pass hops to TLS 1.3 with NIST FIPS 203 hybrid X25519MLKEM768 while preserving classical X25519/P-256 interoperability.",
+    summary: "Upgrade Nginx listeners and upstream proxy_pass hops to TLS 1.3 with RFC 10024 hybrid X25519MLKEM768 while preserving classical X25519/P-256 interoperability.",
     hybrid_first: true,
     hybrid_algorithms: ["X25519MLKEM768", "X25519", "prime256v1"],
-    standards: ["NIST FIPS 203", "EO 14412"],
+    standards: ["NIST FIPS 203", "RFC 10024"],
     diff: [
       "--- a/nginx.conf",
       "+++ b/nginx.conf",
-      "@@ -1,5 +1,8 @@",
+      "@@ -1,3 +1,6 @@",
       "-ssl_protocols TLSv1.2 TLSv1.3;",
       "-ssl_ecdh_curve X25519:prime256v1;",
       "+ssl_protocols TLSv1.3;",
       "+ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;",
       " ssl_prefer_server_ciphers off;",
-      "+# Upstream / origin TLS hop (close CDN-to-origin HNDL exposure):",
+      "+# Upstream / origin TLS hop (verify the negotiated group independently)",
       "+proxy_ssl_protocols TLSv1.3;",
       "+proxy_ssl_conf_command Curves X25519MLKEM768:X25519;",
     ].join("\n"),
-    verify_command: "nginx -t && openssl s_client -tls1_3 -groups X25519MLKEM768 -connect example.com:443 </dev/null 2>/dev/null | grep -E 'Protocol|Peer Temp Key|Server Temp Key|Negotiated TLS1\\.3 group'",
-    notes: "Requires OpenSSL 3.5+ (or BoringSSL / AWS-LC). Stock Ubuntu 24.04 ships OpenSSL 3.0.13 without native ML-KEM; test multi-packet ClientHello (~1,536 B) in staging before cutover.",
+    verify_command: "nginx -t && " + VERIFY_HYBRID_TLS,
+    notes: "Requires OpenSSL 3.5+ (or BoringSSL / AWS-LC). Stock Ubuntu 24.04 ships OpenSSL 3.0.13 without native ML-KEM; test multi-packet ClientHello in staging before cutover." + TLS_TEST_SCOPE,
   },
   {
     id: "openssh-hybrid-kex",
@@ -47,10 +52,10 @@ const SNIPPET_CATALOG = [
     phase: "30-day",
     target_surface: "sshd_config",
     title: "OpenSSH 9.9+ hybrid mlkem768x25519-sha256 + sntrup761 KexAlgorithms",
-    summary: "Prefer NIST FIPS 203 hybrid mlkem768x25519-sha256 on OpenSSH 9.9+, retaining sntrup761x25519-sha512@openssh.com and classical curve25519-sha256 fallback.",
+    summary: "Prefer hybrid mlkem768x25519-sha256 on OpenSSH 9.9+, retaining sntrup761x25519-sha512@openssh.com and classical curve25519-sha256 fallback.",
     hybrid_first: true,
     hybrid_algorithms: ["mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"],
-    standards: ["NIST FIPS 203", "EO 14412"],
+    standards: ["NIST FIPS 203"],
     diff: [
       "--- a/sshd_config",
       "+++ b/sshd_config",
@@ -61,7 +66,7 @@ const SNIPPET_CATALOG = [
       "+# On OpenSSH 9.0-9.8, keep sntrup761x25519-sha512@openssh.com,curve25519-sha256 until upgrading to 9.9+.",
     ].join("\n"),
     verify_command: "sshd -t && ssh -Q kex | grep -E 'mlkem768x25519-sha256|sntrup761x25519-sha512'",
-    notes: "Always validate syntax with sshd -t and test a parallel SSH session before reloading sshd.",
+    notes: "These checks show syntax and local client support only. Verify the selected exchange on a separate authorized session while retaining access.",
   },
   {
     id: "wireguard-rosenpass-pq-psk",
@@ -70,10 +75,10 @@ const SNIPPET_CATALOG = [
     phase: "90-day",
     target_surface: "wg0.conf",
     title: "WireGuard wg0.conf + out-of-band Rosenpass PQ-PSK sidecar",
-    summary: "Augment native WireGuard Curve25519 Noise_IKpsk2 with Rosenpass out-of-band post-quantum preshared-key rotation to close HNDL without inflating WireGuard's 1,420 B UDP MTU.",
+    summary: "Evaluate out-of-band preshared-key rotation with your WireGuard peers. Confirm the key source and rotation policy separately.",
     hybrid_first: true,
     hybrid_algorithms: ["Rosenpass PQ-PSK", "WireGuard Curve25519"],
-    standards: ["NIST FIPS 203", "EO 14412"],
+    standards: ["RFC 7748"],
     diff: [
       "--- a/wg0.conf",
       "+++ b/wg0.conf",
@@ -87,8 +92,8 @@ const SNIPPET_CATALOG = [
       " AllowedIPs = 198.51.100.2/32",
       "+PersistentKeepalive = 25",
     ].join("\n"),
-    verify_command: "rosenpass --version && wg show wg0 preshared-keys && wg show wg0 latest-handshakes",
-    notes: "Rosenpass injects rotating PQ-derived preshared keys into the live WireGuard interface in memory via `wg set`, keeping wg0.conf valid for wg-quick without static preshared keys on disk.",
+    verify_command: "rosenpass --version && wg show wg0 latest-handshakes",
+    notes: "Handshake timestamps show activity only. Confirm key rotation with non-sensitive status metrics for each peer. Never export peer keys.",
   },
   {
     id: "jwt-cookie-4kb-mitigation",
@@ -97,18 +102,18 @@ const SNIPPET_CATALOG = [
     phase: "90-day",
     target_surface: "session-auth",
     title: "Opaque session cookie pattern (avoid 4,412 B ML-DSA-65 cookie overflow)",
-    summary: "Replace browser-cookie asymmetric JWTs before FIPS 204 ML-DSA-65 signatures (3,309 B raw / 4,412 B base64url, ~4.7 KB JWT) exceed the 4,096 B RFC 6265 cookie limit.",
+    summary: "Replace browser-cookie asymmetric JWTs before FIPS 204 ML-DSA-65 signatures (3,309 B raw / 4,412 B base64url, ~4.7 KB JWT) exceed the 4,096 B cookie budget.",
     hybrid_first: true,
     hybrid_algorithms: ["Opaque 32-byte session reference / HMAC-SHA256 cookie", "ML-DSA-65 in Authorization header only"],
     standards: ["NIST FIPS 204", "NIST FIPS 198-1"],
     diff: [
       "--- a/session-cookie.diff",
       "+++ b/session-cookie.diff",
-      "@@ -1,3 +1,11 @@",
-      "-// BEFORE: Asymmetric JWT inside Set-Cookie overflows 4,096 B RFC 6265 ceiling under ML-DSA-65 (4,412 B b64url sig)",
+      "@@ -1,2 +1,8 @@",
+      "-// BEFORE: Asymmetric JWT inside Set-Cookie overflows 4,096 B cookie budget under ML-DSA-65 (4,412 B b64url sig)",
       '-res.setHeader("Set-Cookie", "session=" + jwt.sign({ sub, role }, signingRef, { algorithm: "RS256" }) + "; HttpOnly; Secure; SameSite=Lax");',
       "+// AFTER (Node / Go / Rust / Python): 32-byte random opaque session ID (43 B base64url) in short-lived cookie",
-      '+// Node:   const sid = crypto.randomBytes(32).toString("base64url");',
+      '+const sid = crypto.randomBytes(32).toString("base64url"); // Node: opaque session ID',
       "+// Go:     buf := make([]byte, 32); rand.Read(buf); sid := base64.RawURLEncoding.EncodeToString(buf)",
       "+// Rust:   let mut buf = [0u8; 32]; OsRng.fill_bytes(&mut buf); // encode base64url & store claims server-side",
       "+// Python: sid = os.urandom(32)  # base64.urlsafe_b64encode(sid).rstrip(b'=').decode() -> 43 B cookie value",
@@ -116,8 +121,8 @@ const SNIPPET_CATALOG = [
       '+res.setHeader("Set-Cookie", ["sid=" + sid, "Max-Age=900", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"].join("; "));',
       "+// Keep federated OIDC/ML-DSA-65 tokens in Authorization: Bearer <token> headers (verify >=8 KB proxy buffers).",
     ].join("\n"),
-    verify_command: "curl -sI https://example.com/ | grep -i '^set-cookie:' | awk '{ print length, \"bytes (RFC 6265 limit: 4096)\" }'",
-    notes: "First-party cookies stay 43 bytes (<4,096 B) and immune to ML-DSA signature bloat across Node, Go, Rust, and Python services.",
+    verify_command: "curl -sI https://example.com/ | grep -i '^set-cookie:' | awk '{ print length, \"bytes (cookie budget: 4096)\" }'",
+    notes: "The 32-byte opaque identifier encodes to 43 base64url characters. Include the cookie name and attributes in your size tests.",
   },
   {
     id: "caddy-tls13-hybrid",
@@ -129,7 +134,7 @@ const SNIPPET_CATALOG = [
     summary: "Remove TLS 1.2 ceilings in Caddyfile and prefer hybrid x25519mlkem768 alongside classical x25519 (Go 1.24+ / Caddy 2.10+), while auditing HTTPS reverse_proxy origin hops.",
     hybrid_first: true,
     hybrid_algorithms: ["X25519MLKEM768", "X25519"],
-    standards: ["NIST FIPS 203", "EO 14412"],
+    standards: ["NIST FIPS 203", "RFC 10024"],
     diff: [
       "--- a/Caddyfile",
       "+++ b/Caddyfile",
@@ -144,8 +149,8 @@ const SNIPPET_CATALOG = [
       "   reverse_proxy https://origin.internal:8443",
       " }",
     ].join("\n"),
-    verify_command: "caddy validate --config Caddyfile && openssl s_client -tls1_3 -groups X25519MLKEM768 -connect app.example.com:443 </dev/null 2>/dev/null | grep -E 'Protocol|Temp Key|Negotiated TLS1\\.3 group'",
-    notes: "Verify HTTP/3 QUIC 1,280 B MTU tolerance and upgrade the reverse_proxy origin backend so internal hops also negotiate X25519MLKEM768.",
+    verify_command: "caddy validate --config Caddyfile && " + VERIFY_HYBRID_TLS,
+    notes: "Verify QUIC packet handling at the 1,200-byte UDP payload minimum and upgrade the reverse_proxy origin backend so internal hops also negotiate X25519MLKEM768." + TLS_TEST_SCOPE,
   },
   {
     id: "envoy-tls13-hybrid",
@@ -157,11 +162,11 @@ const SNIPPET_CATALOG = [
     summary: "Configure TLS 1.3 and hybrid X25519MLKEM768:X25519 on both Envoy DownstreamTlsContext and UpstreamTlsContext (BoringSSL) to eliminate classical origin legs.",
     hybrid_first: true,
     hybrid_algorithms: ["X25519MLKEM768", "X25519", "P-256"],
-    standards: ["NIST FIPS 203", "EO 14412"],
+    standards: ["NIST FIPS 203", "RFC 10024"],
     diff: [
       "--- a/envoy.yaml",
       "+++ b/envoy.yaml",
-      "@@ -1,6 +1,7 @@",
+      "@@ -1,5 +1,6 @@",
       " common_tls_context:",
       "   tls_params:",
       "-    tls_minimum_protocol_version: TLSv1_2",
@@ -172,8 +177,8 @@ const SNIPPET_CATALOG = [
       "+    ecdh_curves: [X25519MLKEM768, X25519, P-256]",
       "+# Apply identically to DownstreamTlsContext and UpstreamTlsContext",
     ].join("\n"),
-    verify_command: "envoy --mode validate -c envoy.yaml && openssl s_client -tls1_3 -groups X25519MLKEM768 -connect example.com:443 </dev/null 2>/dev/null | grep -E 'Protocol|Temp Key|Negotiated TLS1\\.3 group'",
-    notes: "Envoy ships BoringSSL with native X25519MLKEM768; updating UpstreamTlsContext prevents an unmigrated cluster-to-origin classical TLS hop.",
+    verify_command: "envoy --mode validate -c envoy.yaml && " + VERIFY_HYBRID_TLS,
+    notes: "Envoy ships BoringSSL with native X25519MLKEM768; updating UpstreamTlsContext prevents an unmigrated cluster-to-origin classical TLS hop." + TLS_TEST_SCOPE,
   },
   {
     id: "haproxy-tls13-hybrid",
@@ -185,11 +190,11 @@ const SNIPPET_CATALOG = [
     summary: "Lift TLS 1.2 restrictions in HAProxy global defaults and enable hybrid X25519MLKEM768:X25519 across both frontend listeners and SSL backend servers.",
     hybrid_first: true,
     hybrid_algorithms: ["X25519MLKEM768", "X25519", "P-256"],
-    standards: ["NIST FIPS 203", "EO 14412"],
+    standards: ["NIST FIPS 203", "RFC 10024"],
     diff: [
       "--- a/haproxy.cfg",
       "+++ b/haproxy.cfg",
-      "@@ -1,5 +1,6 @@",
+      "@@ -1,3 +1,5 @@",
       " global",
       "-  ssl-default-bind-options no-tlsv13 force-tlsv12",
       "-  ssl-default-server-options force-tlsv12",
@@ -198,8 +203,8 @@ const SNIPPET_CATALOG = [
       "+  ssl-default-server-options ssl-min-ver TLSv1.3",
       "+  ssl-default-server-curves X25519MLKEM768:X25519:P-256",
     ].join("\n"),
-    verify_command: "haproxy -c -f haproxy.cfg && openssl s_client -tls1_3 -groups X25519MLKEM768 -connect example.com:443 </dev/null 2>/dev/null | grep -E 'Protocol|Temp Key|Negotiated TLS1\\.3 group'",
-    notes: "Requires HAProxy built against OpenSSL 3.5+ or AWS-LC; setting ssl-default-server-curves closes classical backend hops.",
+    verify_command: "haproxy -c -f haproxy.cfg && " + VERIFY_HYBRID_TLS,
+    notes: "Requires HAProxy built against OpenSSL 3.5+ or AWS-LC; verify the negotiated group on every backend hop." + TLS_TEST_SCOPE,
   },
   {
     id: "terraform-cloud-tls13-hybrid",
@@ -208,14 +213,14 @@ const SNIPPET_CATALOG = [
     phase: "30-day",
     target_surface: "main.tf",
     title: "Terraform AWS PQ TLS 1.3 ALB & GCP TLS 1.3 SSL policy",
-    summary: "Replace classical TLS 1.2 AWS ALB and GCP SSL policies with AWS post-quantum hybrid TLS 1.3 (ELBSecurityPolicy-TLS13-1-2-PQ-2025-09) and GCP RESTRICTED TLS_1_3.",
+    summary: "Request hybrid key exchange for capable clients. Check provider support and the effect of raising the minimum version separately.",
     hybrid_first: true,
     hybrid_algorithms: ["X25519MLKEM768", "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09", "X25519"],
-    standards: ["NIST FIPS 203", "EO 14412"],
+    standards: ["NIST FIPS 203", "RFC 10024"],
     diff: [
       "--- a/main.tf",
       "+++ b/main.tf",
-      "@@ -1,10 +1,10 @@",
+      "@@ -1,8 +1,9 @@",
       ' resource "aws_lb_listener" "https" {',
       '-  ssl_policy = "ELBSecurityPolicy-2016-08"',
       '+  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09"',
@@ -226,10 +231,11 @@ const SNIPPET_CATALOG = [
       '-  min_tls_version = "TLS_1_2"',
       '+  profile         = "RESTRICTED"',
       '+  min_tls_version = "TLS_1_3"',
+      '+  post_quantum_key_exchange = "ENABLED"',
       " }",
     ].join("\n"),
-    verify_command: "terraform validate && terraform plan -target=aws_lb_listener.https -target=google_compute_ssl_policy.edge",
-    notes: "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09 prefers hybrid X25519MLKEM768 on TLS 1.3 with classical fallback; also upgrade origin TLS hops behind CloudFront.",
+    verify_command: "terraform validate",
+    notes: "The ALB policy permits classical clients. Google Cloud sets post-quantum key exchange independently of the TLS minimum. Confirm the negotiated group on both legs.",
   },
 ];
 
@@ -256,6 +262,9 @@ function validateRemediationSnippet(snippet) {
     errors.push(`snippet "${snippet.id || "unknown"}" must declare non-empty hybrid_algorithms[]`);
   }
 
+  if (/\bwg\s+(?:showconf\b|show\b[^|&;\n]*\b(?:dump|preshared-keys|private-key)\b)/i.test(snippet.verify_command)) {
+    errors.push("Verification commands must not request WireGuard key material");
+  }
   const diff = String(snippet.diff || "");
   const diffLines = diff.split(/\r?\n/);
   const hasFromHeader = diffLines.some(l => l.startsWith("--- "));
@@ -389,7 +398,7 @@ function matchRemediationSnippets(scanResult, triage = null) {
     || haproxyOccs.length || haproxySigs.length
     || tfOccs.length || tfSigs.length
   );
-  const hasClassicalTlsEndpoint = matrix.some(r => r.surface_type === "tls-endpoint" && !r.quantum_safe);
+  const hasClassicalTlsEndpoint = matrix.some(r => r.surface_type === "tls-endpoint" && r.quantum_safe === false);
   const genericTlsAssets = ["tls-12-classical", "legacy-tls", "x25519", "ecdh-nist"].filter(id => byId.has(id));
 
   // 1. Nginx TLS 1.3 hybrid (explicit nginx config OR generic TLS fallback when no other proxy/cloud matched)
@@ -431,7 +440,7 @@ function matchRemediationSnippets(scanResult, triage = null) {
   }
 
   // 4. JWT / Cookie 4 KB Breakage Mitigation
-  if (jwtBreakage || jwtSigs.length || pqSigAssets.length) {
+  if (jwtBreakage || jwtSigs.length) {
     const jwtFiles = [
       ...(jwtBreakage?.occurrences || []).map(o => o.file),
       ...jwtSigs.map(s => s.file),

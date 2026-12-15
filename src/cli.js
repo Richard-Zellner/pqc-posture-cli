@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const TOOL = require("./tool");
 const fs = require("node:fs"), path = require("node:path");
 const { probeLocalCrypto, probeTlsEndpoint, scanDirectory, toCycloneDxCbom, isSecretPath } = require("./index");
 const { assertValidCbom } = require("./cbom-validator");
@@ -12,8 +13,22 @@ function writeOutput(out, serialized) {
     if (isSecretPath(out) || isSecretPath(resolvedOut)) {
       throw new Error(`Refused secret-shaped --out path "${path.basename(out)}".`);
     }
-    fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
-    fs.writeFileSync(resolvedOut, serialized, { mode: 0o644 });
+    const parent = path.dirname(resolvedOut);
+    let existing = parent;
+    while (!fs.existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+    if (isSecretPath(fs.realpathSync(existing))) throw new Error("Refused protected report directory.");
+    const prior = fs.lstatSync(resolvedOut, { throwIfNoEntry: false });
+    if (prior && !prior.isFile()) throw new Error("Refused non-regular report destination.");
+    fs.mkdirSync(parent, { recursive: true });
+    // Replace the report atomically with a private file, even on a repeat export.
+    const temp = fs.mkdtempSync(path.join(parent, ".pqc-"));
+    try {
+      const report = path.join(temp, "report");
+      fs.writeFileSync(report, serialized, { mode: 0o600, flag: "wx" });
+      fs.renameSync(report, resolvedOut);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   } else {
     process.stdout.write(serialized);
   }
@@ -39,6 +54,7 @@ function toSarif(scan, triage) {
         },
         properties: {
           priority: row.priority,
+          evidence: row.evidence,
           bucket: row.bucket,
           deadline: row.deadline,
           ...(row.oid ? { oid: row.oid } : {}),
@@ -95,13 +111,13 @@ function toSarif(scan, triage) {
     runs: [{
       tool: {
         driver: {
-          name: "pqc-posture-cli",
-          version: "0.1.0",
+          ...TOOL,
           informationUri: "https://github.com/Richard-Zellner/pqc-posture-cli",
           rules,
         },
       },
       results,
+      properties: { scan_summary: scan.summary },
     }],
   };
 }
@@ -121,6 +137,7 @@ function checkFailOnThreshold(failOn, triage) {
   if (norm === "p1" && (p0 > 0 || p1 > 0)) throw new Error(`CI gate failed (--fail-on p1): ${p0} P0 broken and ${p1} P1 HNDL surface(s) detected`);
   if (norm === "p2" && (p0 > 0 || p1 > 0 || p2 > 0)) throw new Error(`CI gate failed (--fail-on p2): ${p0 + p1 + p2} Shor-vulnerable/broken surface(s) detected`);
   if (norm === "breakage" && brk > 0) throw new Error(`CI gate failed (--fail-on breakage): ${brk} protocol/size breakage risk(s) detected`);
+  if (triage.scan_summary?.incomplete) throw new Error(`CI gate failed (--fail-on ${norm}): incomplete scan`);
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -137,6 +154,8 @@ async function main(argv = process.argv.slice(2)) {
   const failOn = get("--fail-on") || undefined;
 
   const scan = scanDirectory(dir, ...(at ? [{ at }] : []));
+  if (scan.summary.root_refused) throw new Error("Refused protected scan directory. Choose a sanitized project folder.");
+  if (scan.summary.incomplete) console.warn(scan.summary.coverage_warning);
   const runtime = withRuntime ? probeLocalCrypto() : null;
   const tlsChecks = tlsHost ? [await probeTlsEndpoint(tlsHost)] : [];
   const cbom = toCycloneDxCbom(scan, runtime, tlsChecks);
@@ -158,7 +177,7 @@ async function main(argv = process.argv.slice(2)) {
       const check = validateRemediationSnippet(s);
       if (!check.valid) throw new Error(`Invalid remediation snippet "${s.id}": ${check.errors.join("; ")}`);
     }
-    serialized = JSON.stringify({ schema: "pqc-posture.snippets.v1", target: scan.target, count: snippets.length, snippets }, null, 2) + "\n";
+    serialized = JSON.stringify({ schema: "pqc-posture.snippets.v1", target: scan.target, scan_summary: scan.summary, count: snippets.length, snippets }, null, 2) + "\n";
   } else if (format === "summary") {
     const payload = { scan, runtime, tls: tlsChecks, cbom_components: cbom.components.length };
     serialized = JSON.stringify(payload, null, 2) + "\n";
@@ -171,6 +190,6 @@ async function main(argv = process.argv.slice(2)) {
 }
 
 if (require.main === module) {
-  main().catch(err => { console.error(err.message); process.exit(1); });
+  main().catch(err => { console.error(err.message); process.exitCode = 1; });
 }
 module.exports = { main, toSarif, checkFailOnThreshold };
