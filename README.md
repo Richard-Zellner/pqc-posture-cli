@@ -30,6 +30,11 @@ node src/cli.js --dir ./project --format sarif --out pqc-results.sarif
 node src/cli.js --dir . --format snippets
 ```
 
+## NIST PQC Migration Reference & Browser Workbench
+
+- Try the free, browser-local PQC Readiness & CycloneDX 1.6 CBOM Workbench (zero uploads, zero cookies) at [quantuminvesting.io/pqc/](https://quantuminvesting.io/pqc/).
+- See [docs/nist-pqc-checklist.md](docs/nist-pqc-checklist.md) for FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) migration milestones.
+
 ## Interpret TLS checks
 
 Repository scans stay offline. An optional `--tls` check makes a connection to an authorized hostname on your `PQC_ALLOWED_TLS_HOSTS` list. The scanner verifies the certificate and hostname on the default connection. A failed trust check stops the scan. Some Node.js versions omit the key exchange group. In that case `hybrid_pqc_kex` is `null` and the finding needs review.
@@ -37,11 +42,6 @@ Repository scans stay offline. An optional `--tls` check makes a connection to a
 When a TLS 1.3 connection does not confirm a hybrid exchange, the scanner may also try one connection requiring `X25519MLKEM768`. The `x25519mlkem768_only` field records `negotiated` or `unconfirmed` for that trial. For example, a default X25519 connection stays P1 even if a separate hybrid trial succeeds. An inconclusive trial can reflect the client, the network or the server. See [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html).
 
 The TLS examples in `--format snippets` are manual checks. Review each configuration in staging first. For the OpenSSL 3.5+ check, set `PQC_TLS_HOST` to a DNS name you control and `PQC_TLS_PORT` if the service uses a port other than 443. That check requires a trusted certificate for the hostname and forces one hybrid group. Check normal clients and each TLS hop separately.
-
-## NIST PQC Migration Reference & Browser Workbench
-
-- Try the free, browser-local PQC Readiness & CycloneDX 1.6 CBOM Workbench (zero uploads, zero cookies) at [quantuminvesting.io/pqc/](https://quantuminvesting.io/pqc/).
-- See [docs/nist-pqc-checklist.md](docs/nist-pqc-checklist.md) for FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) migration milestones.
 
 ## Tests
 
