@@ -302,3 +302,76 @@ test("a failing CI check flushes the report to a slow pipe before exiting", t =>
   assert.match(result.stderr, /CI gate failed/);
   assert.match(JSON.parse(result.stdout).runs[0].results[0].message.text, /P0/);
 });
+
+test("TLS examples check an explicit DNS identity and preserve the OpenSSL exit status", () => {
+  const { SNIPPET_CATALOG } = require("../src/remediation-snippets");
+  const examples = SNIPPET_CATALOG.filter(s => s.category === "transport-tls");
+  assert.equal(examples.length, 4);
+  for (const { verify_command: command } of examples) {
+    assert.match(command, /openssl s_client -tls1_3 -groups X25519MLKEM768\b/);
+    assert.match(command, /-brief\b/);
+    assert.match(command, /-connect "\$\{PQC_TLS_HOST:\?/);
+    assert.match(command, /-servername "\$PQC_TLS_HOST"/);
+    assert.match(command, /-verify_hostname "\$PQC_TLS_HOST"/);
+    assert.match(command, /-verify_return_error\b/);
+    assert.doesNotMatch(command, /\||2>|example\.com/);
+  }
+});
+
+test("an optional hybrid trial never overrides the default TLS session or retries a failed trust check", async t => {
+  const tls = require("node:tls");
+  const { EventEmitter } = require("node:events");
+  const { probeTlsEndpoint, ALLOWED_TLS_HOSTS } = require("../src/index");
+  const host = "fixture.invalid";
+  if (!ALLOWED_TLS_HOSTS.has(host)) {
+    ALLOWED_TLS_HOSTS.add(host);
+    t.after(() => ALLOWED_TLS_HOSTS.delete(host));
+  }
+  let ordinary = "X25519", failTrust = false, unsupported = false;
+  const calls = [];
+  t.mock.method(tls, "connect", (opts, ready) => {
+    calls.push(opts);
+    const socket = Object.assign(new EventEmitter(), {
+      setTimeout() {}, end() {}, destroy() {},
+      getProtocol: () => "TLSv1.3", getCipher: () => ({}), getPeerCertificate: () => ({}),
+      // Some Node versions return no key details for a hybrid connection.
+      getEphemeralKeyInfo: () => opts.ecdhCurve || !ordinary ? {} : { name: ordinary },
+    });
+    queueMicrotask(() => {
+      if (failTrust) socket.emit("error", new Error("certificate invalid"));
+      else if (unsupported && opts.ecdhCurve) socket.emit("error", new Error("no common group"));
+      else ready();
+    });
+    return socket;
+  });
+  const observed = await probeTlsEndpoint(host);
+  assert.deepEqual(calls.map(c => c.ecdhCurve), [undefined, "X25519MLKEM768"]);
+  assert.ok(calls.every(c => c.servername === host && c.rejectUnauthorized === true));
+  assert.equal(observed.ephemeral_key_exchange, "X25519");
+  assert.equal(observed.hybrid_pqc_kex, false);
+  assert.equal(observed.x25519mlkem768_only, "negotiated");
+  const scan = scanSnippet("", "example.js");
+  const report = triageScan(scan, { tlsChecks: [observed] }).matrix[0];
+  assert.equal(report.priority, "P1");
+  assert.match(report.rationale, /separate.*X25519MLKEM768/i);
+  const bom = toCycloneDxCbom(scan, null, [observed]);
+  assertValidCbom(bom);
+  const props = Object.fromEntries(bom.components[0].properties.map(p => [p.name, p.value]));
+  assert.equal(props["pqc:hybridPqcKex"], "false");
+  assert.equal(props["pqc:x25519mlkem768Only"], "negotiated");
+  ordinary = null;
+  const unknown = await probeTlsEndpoint(host);
+  assert.equal(unknown.hybrid_pqc_kex, null);
+  assert.equal(triageScan(scan, { tlsChecks: [unknown] }).matrix[0].priority, "Review");
+  ordinary = "X25519";
+  unsupported = true;
+  assert.equal((await probeTlsEndpoint(host)).x25519mlkem768_only, "unconfirmed");
+  calls.length = 0;
+  ordinary = "X25519MLKEM768";
+  assert.equal((await probeTlsEndpoint(host)).hybrid_pqc_kex, true);
+  assert.equal(calls.length, 1);
+  calls.length = 0;
+  failTrust = true;
+  await assert.rejects(probeTlsEndpoint(host), /certificate invalid/);
+  assert.equal(calls.length, 1);
+});

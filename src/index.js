@@ -1262,7 +1262,10 @@ function tlsEvidence(ep) {
   const hybrid = ep.protocol === "TLSv1.3" && /^(?:X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)$/i.test(group);
   const legacy = /^(?:TLSv1(?:[.][01])?$|SSL)/i.test(ep.protocol || "");
   const classical = /^(?:X25519|X448|prime256v1|secp(?:256|384|521)r1|P-(?:256|384|521)|ECDH|DH)$/i.test(group);
-  return { hybrid, legacy, known: hybrid || legacy || classical };
+  const trial = ep.x25519mlkem768_only === "negotiated"
+    ? "A separate connection requiring X25519MLKEM768 succeeded."
+    : ep.x25519mlkem768_only === "unconfirmed" ? "A separate X25519MLKEM768 check was inconclusive." : "";
+  return { hybrid, legacy, known: hybrid || legacy || classical, trial };
 }
 
 function probeTlsWithOptions(hostname, port, timeoutMs, extraOpts = {}) {
@@ -1285,13 +1288,14 @@ function probeTlsWithOptions(hostname, port, timeoutMs, extraOpts = {}) {
           const validTo = cert?.valid_to ? Date.parse(cert.valid_to) : NaN;
           const daysRemaining = Number.isFinite(validTo) ? Math.floor((validTo - Date.now()) / 86400000) : null;
           sock.end();
-          const kexName = extraOpts.pinnedGroupName || ephemeral?.name || ephemeral?.type || "TLS1.3-ephemeral";
+          const kexName = ephemeral?.name || ephemeral?.type || null;
+          const evidence = tlsEvidence({ protocol, ephemeral_key_exchange: kexName });
           done(null, {
             hostname,
             protocol,
             cipher: cipher?.standardName || cipher?.name || null,
             ephemeral_key_exchange: kexName,
-            hybrid_pqc_kex: tlsEvidence({ protocol, ephemeral_key_exchange: kexName }).hybrid,
+            hybrid_pqc_kex: evidence.known ? evidence.hybrid : null,
             cert_issuer: cert?.issuer?.O || cert?.issuer?.CN || null,
             cert_valid_to: cert?.valid_to ? new Date(validTo).toISOString() : null,
             cert_days_remaining: daysRemaining,
@@ -1311,18 +1315,24 @@ async function probeTlsEndpoint(hostname, port = 443, timeoutMs = 8000) {
   if (!ALLOWED_TLS_HOSTS.has(hostname)) {
     throw new Error(`unauthorized TLS probe target "${hostname}"; only owned allowlisted domains are permitted`);
   }
-  // Node 22 + OpenSSL 3.5+ returns {} from getEphemeralKeyInfo() on X25519MLKEM768 handshakes.
-  // Probe group-pinned TLS 1.3 X25519MLKEM768 first; if unsupported locally or by peer, fall back cleanly.
+  // An endpoint can accept a forced hybrid group but choose classical key exchange by default.
+  // Always authenticate the normal connection first. Its result alone determines the finding.
+  const session = await probeTlsWithOptions(hostname, port, timeoutMs);
+  session.probe_mode = "default";
+  if (session.protocol !== "TLSv1.3" || session.hybrid_pqc_kex === true) return session;
+
+  // Node may omit hybrid key details. A successful single-group offer proves only this trial.
   try {
-    return await probeTlsWithOptions(hostname, port, Math.min(timeoutMs, 4000), {
-      minVersion: "TLSv1.3",
-      maxVersion: "TLSv1.3",
-      ecdhCurve: "X25519MLKEM768",
-      pinnedGroupName: "X25519MLKEM768",
+    const trial = await probeTlsWithOptions(hostname, port, Math.min(timeoutMs, 4000), {
+      minVersion: "TLSv1.3", maxVersion: "TLSv1.3", ecdhCurve: "X25519MLKEM768",
     });
+    const group = trial.ephemeral_key_exchange;
+    session.x25519mlkem768_only = trial.protocol === "TLSv1.3" && (!group || /^X25519MLKEM768$/i.test(group))
+      ? "negotiated" : "unconfirmed";
   } catch {
-    return probeTlsWithOptions(hostname, port, timeoutMs);
+    session.x25519mlkem768_only = "unconfirmed";
   }
+  return session;
 }
 
 function toCycloneDxCbom(scanResult, runtime = null, tlsChecks = []) {
@@ -1387,6 +1397,8 @@ function toCycloneDxCbom(scanResult, runtime = null, tlsChecks = []) {
         { name: "pqc:cipher", value: String(ep.cipher || "unknown") },
         { name: "pqc:keyExchange", value: String(ep.ephemeral_key_exchange || "unknown") },
         { name: "pqc:hybridPqcKex", value: known ? String(hybrid) : "unverified" },
+        ...(ep.probe_mode === "default" ? [{ name: "pqc:tlsProbeMode", value: "default" }] : []),
+        ...(ep.x25519mlkem768_only ? [{ name: "pqc:x25519mlkem768Only", value: ep.x25519mlkem768_only }] : []),
         { name: "pqc:certDaysRemaining", value: String(ep.cert_days_remaining ?? "unknown") },
       ],
     });

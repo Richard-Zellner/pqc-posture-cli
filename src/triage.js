@@ -296,7 +296,7 @@ function triageScan(scanResult, options = {}) {
   }
 
   for (const ep of tlsChecks) {
-    const { hybrid, legacy, known } = tlsEvidence(ep);
+    const { hybrid, legacy, known, trial } = tlsEvidence(ep);
     const bucket = legacy ? BUCKETS.REMEDIATE_BROKEN_NOW : hybrid ? BUCKETS.QUANTUM_RESILIENT
       : known ? BUCKETS.IMMEDIATE_HNDL : BUCKETS.NEEDS_VERIFICATION;
     const row = {
@@ -312,7 +312,9 @@ function triageScan(scanResult, options = {}) {
       bucket,
       priority: legacy ? "P0" : hybrid ? "P3" : known ? "P1" : "Review",
       deadline: legacy ? "Immediate" : hybrid || !known ? "Verify coverage" : regime === "federal" ? "2030-12-31" : "Prioritize by data lifetime",
-      rationale: "One handshake reported " + (ep.ephemeral_key_exchange || "an unknown key exchange") + ". Other paths and authentication require separate evidence.",
+      rationale: (ep.probe_mode === "default" ? "The default client" : "One handshake") + " reported "
+        + (ep.ephemeral_key_exchange || "an unknown key exchange") + "." + (trial ? " " + trial : "")
+        + " Other paths and authentication require separate evidence.",
       remediation: hybrid ? "Check fallback behavior and remaining transport hops." : "Verify the negotiated group with a hybrid-capable client and server.",
       occurrence_count: 1,
       occurrences: [],

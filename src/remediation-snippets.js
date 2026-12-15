@@ -12,6 +12,11 @@ const HYBRID_COMPLIANT_RX = /\b(?:X25519MLKEM768|x25519mlkem768|SecP256r1MLKEM76
 const PURE_PQ_ONLY_LINE_RX = /^\+(?!\+\+)\s*(?:ssl_ecdh_curve|curves|ecdh_curves|KexAlgorithms|ssl-default-(?:bind|server)-curves)\b.*(?:\bML-?KEM-?(?:512|768|1024)\b|\bmlkem(?:512|768|1024)\b)/i;
 const COMMERCIAL_COPY_RX = /\$\s*\d+(?:,\d{3})*|\b(?:paid waitlist|blueprint sprint|checkout|billing|subscribe for \$|price target|stock pick)\b/i;
 
+const VERIFY_HYBRID_TLS = 'openssl s_client -tls1_3 -groups X25519MLKEM768 -brief -verify_return_error'
+  + ' -connect "${PQC_TLS_HOST:?Set PQC_TLS_HOST to an authorized DNS name}:${PQC_TLS_PORT:-443}"'
+  + ' -servername "$PQC_TLS_HOST" -verify_hostname "$PQC_TLS_HOST" </dev/null';
+const TLS_TEST_SCOPE = " Check client compatibility before removing TLS 1.2. Set PQC_TLS_HOST to an authorized DNS name. This OpenSSL 3.5+ command requires hybrid TLS. Test ordinary connections separately.";
+
 const SNIPPET_CATALOG = [
   {
     id: "nginx-tls13-hybrid",
@@ -37,8 +42,8 @@ const SNIPPET_CATALOG = [
       "+proxy_ssl_protocols TLSv1.3;",
       "+proxy_ssl_conf_command Curves X25519MLKEM768:X25519;",
     ].join("\n"),
-    verify_command: "nginx -t && openssl s_client -tls1_3 -groups X25519MLKEM768 -connect example.com:443 </dev/null 2>/dev/null | grep -E 'Protocol|Peer Temp Key|Server Temp Key|Negotiated TLS1\\.3 group'",
-    notes: "Requires OpenSSL 3.5+ (or BoringSSL / AWS-LC). Stock Ubuntu 24.04 ships OpenSSL 3.0.13 without native ML-KEM; test multi-packet ClientHello in staging before cutover.",
+    verify_command: "nginx -t && " + VERIFY_HYBRID_TLS,
+    notes: "Requires OpenSSL 3.5+ (or BoringSSL / AWS-LC). Stock Ubuntu 24.04 ships OpenSSL 3.0.13 without native ML-KEM; test multi-packet ClientHello in staging before cutover." + TLS_TEST_SCOPE,
   },
   {
     id: "openssh-hybrid-kex",
@@ -144,8 +149,8 @@ const SNIPPET_CATALOG = [
       "   reverse_proxy https://origin.internal:8443",
       " }",
     ].join("\n"),
-    verify_command: "caddy validate --config Caddyfile && openssl s_client -tls1_3 -groups X25519MLKEM768 -connect app.example.com:443 </dev/null 2>/dev/null | grep -E 'Protocol|Temp Key|Negotiated TLS1\\.3 group'",
-    notes: "Verify QUIC packet handling at the 1,200-byte UDP payload minimum and upgrade the reverse_proxy origin backend so internal hops also negotiate X25519MLKEM768.",
+    verify_command: "caddy validate --config Caddyfile && " + VERIFY_HYBRID_TLS,
+    notes: "Verify QUIC packet handling at the 1,200-byte UDP payload minimum and upgrade the reverse_proxy origin backend so internal hops also negotiate X25519MLKEM768." + TLS_TEST_SCOPE,
   },
   {
     id: "envoy-tls13-hybrid",
@@ -172,8 +177,8 @@ const SNIPPET_CATALOG = [
       "+    ecdh_curves: [X25519MLKEM768, X25519, P-256]",
       "+# Apply identically to DownstreamTlsContext and UpstreamTlsContext",
     ].join("\n"),
-    verify_command: "envoy --mode validate -c envoy.yaml && openssl s_client -tls1_3 -groups X25519MLKEM768 -connect example.com:443 </dev/null 2>/dev/null | grep -E 'Protocol|Temp Key|Negotiated TLS1\\.3 group'",
-    notes: "Envoy ships BoringSSL with native X25519MLKEM768; updating UpstreamTlsContext prevents an unmigrated cluster-to-origin classical TLS hop.",
+    verify_command: "envoy --mode validate -c envoy.yaml && " + VERIFY_HYBRID_TLS,
+    notes: "Envoy ships BoringSSL with native X25519MLKEM768; updating UpstreamTlsContext prevents an unmigrated cluster-to-origin classical TLS hop." + TLS_TEST_SCOPE,
   },
   {
     id: "haproxy-tls13-hybrid",
@@ -198,8 +203,8 @@ const SNIPPET_CATALOG = [
       "+  ssl-default-server-options ssl-min-ver TLSv1.3",
       "+  ssl-default-server-curves X25519MLKEM768:X25519:P-256",
     ].join("\n"),
-    verify_command: "haproxy -c -f haproxy.cfg && openssl s_client -tls1_3 -groups X25519MLKEM768 -connect example.com:443 </dev/null 2>/dev/null | grep -E 'Protocol|Temp Key|Negotiated TLS1\\.3 group'",
-    notes: "Requires HAProxy built against OpenSSL 3.5+ or AWS-LC; verify the negotiated group on every backend hop.",
+    verify_command: "haproxy -c -f haproxy.cfg && " + VERIFY_HYBRID_TLS,
+    notes: "Requires HAProxy built against OpenSSL 3.5+ or AWS-LC; verify the negotiated group on every backend hop." + TLS_TEST_SCOPE,
   },
   {
     id: "terraform-cloud-tls13-hybrid",
